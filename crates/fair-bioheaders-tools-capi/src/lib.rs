@@ -22,7 +22,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 use fair_bioheaders_tools::binding::document::{
-    KeyStyle, MigrationDocument, Walk, write as write_document,
+    KeyStyle, MigrationDocument, Walk, write_file_for_nul, write_for_nul,
 };
 use fair_bioheaders_tools::binding::failure::{Failure, code, engine_code};
 use fair_bioheaders_tools::binding::options;
@@ -321,14 +321,7 @@ pub struct fh_error {
 /// A document's text as NUL-terminated `Bytes`: counted, then written into a
 /// buffer allocated fallibly.
 fn document_bytes(doc: &impl Walk, style: KeyStyle) -> Result<Bytes, (fh_rc, String)> {
-    let mut text = write_document(doc, style).map_err(|f| (f.code, f.message))?;
-    if text.try_reserve_exact(1).is_err() {
-        return Err((
-            FH_E_RANGE,
-            "memory ran out handing a JSON text to the C caller; use a host with more memory"
-                .to_owned(),
-        ));
-    }
+    let mut text = write_for_nul(doc, style).map_err(|f| (f.code, f.message))?;
     text.push(0);
     Ok(Bytes(text))
 }
@@ -1169,7 +1162,9 @@ pub unsafe extern "C" fn fh_diag_int(
     })
 }
 
-/// Derived JSON view (logging and differentials only).
+/// Derived JSON view (logging and differentials only). It is made by the
+/// first call: FH_E_RANGE, with `*p` NULL and `*n` 0, when memory for it
+/// cannot be had; the call may be made again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_result_json(
     r: *const fh_result,
@@ -1183,6 +1178,10 @@ pub unsafe extern "C" fn fh_result_json(
         };
         if p.is_null() || n.is_null() {
             return FH_E_NULL_ARG;
+        }
+        unsafe {
+            *p = ptr::null();
+            *n = 0;
         }
         let json = match result.json.get() {
             Some(json) => json,
@@ -5519,13 +5518,20 @@ static FAIL_MIGRATED_CONVERSION: std::sync::atomic::AtomicBool =
 
 /// A failed call of the binding layer: its return code and the M9.2 error
 /// document (`camelCase`), or its text when it has none or memory for the
-/// document cannot be had.
+/// document cannot be had. A document that fails for another reason is a bug
+/// and is reported as one.
 fn layer_failure(engine: &Engine, failure: Failure) -> (fh_rc, String) {
-    let document = failure
+    let written = failure
         .document(engine)
-        .and_then(|d| write_document(&d, KeyStyle::Camel).ok())
-        .and_then(|text| String::from_utf8(text).ok());
-    (failure.code, document.unwrap_or(failure.message))
+        .map(|d| write_for_nul(&d, KeyStyle::Camel));
+    match written {
+        Some(Ok(text)) => match String::from_utf8(text) {
+            Ok(text) => (failure.code, text),
+            Err(_) => (failure.code, failure.message),
+        },
+        Some(Err(f)) if f.code != FH_E_RANGE => (f.code, f.message),
+        Some(Err(_)) | None => (failure.code, failure.message),
+    }
 }
 
 /// [`layer_failure`] of a failed migrate call.
@@ -5580,11 +5586,6 @@ fn owned_bytes(mut data: Vec<u8>) -> Option<Bytes> {
     Some(Bytes(data))
 }
 
-/// `text` as NUL-terminated `Bytes`, grown fallibly.
-fn owned_text(text: String) -> Option<Bytes> {
-    owned_bytes(text.into_bytes())
-}
-
 /// Project a migration for the C caller. `output` is the migrated bytes
 /// (in-memory results only).
 fn migrated_result(
@@ -5621,16 +5622,21 @@ fn migrated_result(
         })?),
         None => None,
     };
-    let report = write_document(&MigrationDocument::new(m, engine), KeyStyle::Camel)
-        .ok()
-        .and_then(owned_bytes)
-        .ok_or_else(|| {
-            migrate_conversion_failure(
-                engine,
-                m,
-                "memory ran out handing the migrate report to the C caller",
-            )
-        })?;
+    let report = match write_for_nul(&MigrationDocument::new(m, engine), KeyStyle::Camel) {
+        Ok(text) => owned_bytes(text),
+        Err(f) if f.code == FH_E_RANGE => None,
+        Err(f) => {
+            let internal = EngineError::Internal { message: f.message };
+            return Err(migrate_failure(engine, MigrateError::from(internal)));
+        }
+    }
+    .ok_or_else(|| {
+        migrate_conversion_failure(
+            engine,
+            m,
+            "memory ran out handing the migrate report to the C caller",
+        )
+    })?;
     let project = |list: &[Diagnostic]| list.iter().map(project_diag).collect::<Vec<_>>();
     Ok(fh_migrated {
         tag: TAG_MIGRATED,
@@ -5731,13 +5737,13 @@ unsafe fn migrate_paths(
 /// A failed call returns its code and sets `*err`: `FH_E_INVALID_ARGUMENT`
 /// for a usage error (M6.5; an unknown container, an unreadable path or an
 /// input that is a directory is `bad-options`), `FH_E_IO`, `FH_E_RANGE`
-/// when memory runs out where the engine reports it (M12) or copying the
-/// output or report for the C caller (building the report itself is not
-/// fallible), `FH_E_INTERNAL`. `fh_error_message` is then the M9.2 error
-/// document in `camelCase`, except that `FH_E_NULL_ARG`,
+/// when memory runs out where the engine reports it (M12) or for the output
+/// or report handed to the C caller, `FH_E_INTERNAL`. `fh_error_message` is
+/// then the M9.2 error document in `camelCase`, except that `FH_E_NULL_ARG`,
 /// `FH_E_INVALID_HANDLE` and an `FH_E_INTERNAL` from a panic in the C
 /// layer itself (outside the engine) are plain text, as in every other
-/// call. This call never returns `FH_E_STATE`. Engine limits are the engine's
+/// call, and so is any error whose document memory cannot be had for (its
+/// code is kept). This call never returns `FH_E_STATE`. Engine limits are the engine's
 /// options (`fh_options_set_limit`, `fh_options_raise_limit`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_migrate_bytes(
@@ -6007,8 +6013,12 @@ pub unsafe extern "C" fn fh_migrated_ledger_json(
             if let Some(entry) = &x.entry {
                 ledger.insert(entry.clone()).map_err(fail)?;
             }
-            let text = ledger.rewrite_json().map_err(fail)?;
-            let text = owned_text(text).ok_or_else(|| {
+            let text = match write_file_for_nul(&ledger.rewrite().map_err(fail)?) {
+                Ok(text) => owned_bytes(text),
+                Err(f) if f.code == FH_E_RANGE => None,
+                Err(f) => return Err(fail(EngineError::Internal { message: f.message }.into())),
+            }
+            .ok_or_else(|| {
                 fail(MigrateError::out_of_memory(
                     "memory ran out handing the ledger to the C caller",
                 ))

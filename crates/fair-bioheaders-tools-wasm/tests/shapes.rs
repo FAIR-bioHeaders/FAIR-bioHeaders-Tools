@@ -804,8 +804,8 @@ fn migrate_documents_and_ledgers_are_the_engines_on_every_binding() {
     // parity set; a usage error's document is `MigrateError::to_json_value`;
     // the ledger is `Ledger::rewrite_json`'s bytes. PyO3 and the C ABI build
     // theirs from the same values (read from their sources below: PyO3
-    // `to_json_value`/`to_json`, the C ABI `camel_document` of the same
-    // values, its keys only renamed), so the documents are equal modulo key
+    // `to_json_value`/`to_json`, the C ABI the same walkers with
+    // `KeyStyle::Camel`), so the documents are equal modulo key
     // style and the ledger byte-identical on every surface. This crate
     // cannot link PyO3 or the C ABI, so they are compared through their
     // sources; a runtime comparison of all three is a follow-up.
@@ -833,9 +833,9 @@ fn migrate_documents_and_ledgers_are_the_engines_on_every_binding() {
             "C ABI",
             &capi,
             &[
-                "camel_document(m.to_json_value(engine))",
-                "camel_document(e.to_json_value(engine))",
-                "ledger.rewrite_json()",
+                "write_for_nul(&MigrationDocument::new(m, engine), KeyStyle::Camel)",
+                ".document(engine)",
+                "write_file_for_nul(&ledger.rewrite()",
             ][..],
         ),
         (

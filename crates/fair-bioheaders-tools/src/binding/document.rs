@@ -381,15 +381,63 @@ fn text_in(doc: &impl Walk, form: Form) -> String {
 /// second time (a bug: the buffer never grows).
 pub fn write(doc: &impl Walk, style: KeyStyle) -> Result<Vec<u8>, Failure> {
     let form = style.into();
-    write_counted(doc, form, count_in(doc, form))
+    write_counted(doc, form, count_in(doc, form), 0)
 }
 
-/// Write `doc`, which was counted to take `bytes`.
-fn write_counted(doc: &impl Walk, form: Form, bytes: u64) -> Result<Vec<u8>, Failure> {
+/// [`write()`], with room left in the buffer for one more byte: the NUL that
+/// ends a C text, which then cannot fail.
+pub fn write_for_nul(doc: &impl Walk, style: KeyStyle) -> Result<Vec<u8>, Failure> {
+    let form = style.into();
+    write_counted(doc, form, count_in(doc, form), 1)
+}
+
+/// [`write_for_nul`], as a file's text ([`file_text`]).
+pub fn write_file_for_nul(doc: &impl Walk) -> Result<Vec<u8>, Failure> {
+    write_counted(doc, FILE, count_in(doc, FILE), 1)
+}
+
+/// Test-only: make a document's allocation fail, to test what a binding does
+/// then. Per thread, so tests may run side by side.
+#[cfg(feature = "fault-injection")]
+#[doc(hidden)]
+pub mod fault {
+    use std::cell::Cell;
+
+    thread_local!(static FAIL: Cell<u64> = const { Cell::new(0) });
+
+    /// Fail the documents written next on this thread by the bits of `which`:
+    /// bit 0 the first, bit 1 the second; 0 fails none.
+    pub fn fail_writes(which: u64) {
+        FAIL.set(which);
+    }
+
+    pub(super) fn next_fails() -> bool {
+        FAIL.replace(FAIL.get() >> 1) & 1 == 1
+    }
+}
+
+#[cfg(not(feature = "fault-injection"))]
+mod fault {
+    #[inline(always)]
+    pub(super) fn next_fails() -> bool {
+        false
+    }
+}
+
+/// Write `doc`, which was counted to take `bytes`, leaving room for `spare`
+/// more.
+fn write_counted(
+    doc: &impl Walk,
+    form: Form,
+    bytes: u64,
+    spare: usize,
+) -> Result<Vec<u8>, Failure> {
     let mut out: Vec<u8> = Vec::new();
-    let fits = usize::try_from(bytes)
-        .ok()
-        .filter(|&n| out.try_grow_exact(n).is_ok());
+    let fits = usize::try_from(bytes).ok().filter(|&n| {
+        !fault::next_fails()
+            && n.checked_add(spare)
+                .is_some_and(|n| out.try_grow_exact(n).is_ok())
+    });
     let Some(size) = fits else {
         return Err(Failure::new(
             code::RANGE,
@@ -453,7 +501,7 @@ fn write_form_in_room(
     reserve(&numbers)?;
     let bytes = count_in(doc, form);
     reserve(&RoomPlan::counted(what, bytes, &numbers))?;
-    write_counted(doc, form, bytes)
+    write_counted(doc, form, bytes, 0)
 }
 
 /// The longest number's bytes, from its bound: nothing is built.
@@ -634,7 +682,7 @@ mod tests {
             }
         }
         for bytes in [isize::MAX as u64, isize::MAX as u64 + 1, u64::MAX] {
-            let failure = write_counted(&Huge, KeyStyle::Snake.into(), bytes).unwrap_err();
+            let failure = write_counted(&Huge, KeyStyle::Snake.into(), bytes, 0).unwrap_err();
             assert_eq!(failure.code, code::RANGE, "{bytes}");
             let said = format!("the document of {bytes} bytes does not fit");
             assert!(failure.message.contains(&said), "{}", failure.message);

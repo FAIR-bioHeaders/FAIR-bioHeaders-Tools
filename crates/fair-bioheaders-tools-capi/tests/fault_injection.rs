@@ -511,3 +511,178 @@ fn migrate_out_of_memory_is_range_with_a_document_and_engine_survives() {
     unsafe { fh_migrated_free(r) };
     unsafe { fh_engine_free(e) };
 }
+
+/// Every JSON text the C ABI hands out, with its allocation failing (specs/021
+/// PR-12, T047): FH_E_RANGE with nothing handed out, or for an error document
+/// the error's own code with its message, and the same call works afterwards.
+#[test]
+fn json_texts_that_do_not_fit_are_range_and_the_call_works_again() {
+    use fair_bioheaders_tools::binding::document::fault::fail_writes;
+
+    fn message(err: *mut fh_error) -> String {
+        let (mut p, mut n) = (ptr::null(), 0);
+        unsafe {
+            assert_eq!(fh_error_message(err, &mut p, &mut n), FH_OK);
+            // The NUL after the text is there.
+            assert_eq!(*p.add(n), 0);
+            let text = std::slice::from_raw_parts(p, n).to_vec();
+            fh_error_free(err);
+            String::from_utf8(text).unwrap()
+        }
+    }
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/example.fhr.fasta"
+    );
+    let data = std::fs::read(path).unwrap();
+    let mut e = ptr::null_mut();
+    assert_eq!(
+        unsafe { fh_engine_new(ptr::null(), &mut e, ptr::null_mut()) },
+        FH_OK
+    );
+
+    // A report: its applied limits, then its derived view.
+    let verify = |r: &mut *mut fh_result, err: &mut *mut fh_error| unsafe {
+        fh_verify_bytes(
+            e,
+            FH_OP_VERIFY,
+            FH_C_FASTA,
+            data.as_ptr(),
+            data.len(),
+            r,
+            err,
+        )
+    };
+    let (mut r, mut err) = (ptr::null_mut(), ptr::null_mut());
+    fail_writes(1);
+    assert_eq!(verify(&mut r, &mut err), FH_E_RANGE);
+    assert!(r.is_null());
+    let text = message(err);
+    assert!(text.contains("does not fit in memory"), "{text}");
+    assert_eq!(verify(&mut r, &mut err), FH_OK);
+    let (mut p, mut n) = (data.as_ptr(), 7usize);
+    fail_writes(1);
+    assert_eq!(unsafe { fh_result_json(r, &mut p, &mut n) }, FH_E_RANGE);
+    assert!(p.is_null() && n == 0, "nothing is handed out");
+    assert_eq!(unsafe { fh_result_json(r, &mut p, &mut n) }, FH_OK);
+    let json = unsafe { std::slice::from_raw_parts(p, n) };
+    assert!(json.starts_with(br#"{"outcome":"#));
+    unsafe { fh_result_free(r) };
+
+    // Parent links: each text of the result in turn, until none is left.
+    let mut set = ptr::null_mut();
+    assert_eq!(unsafe { fh_parent_set_new(&mut set) }, FH_OK);
+    for label in ["a", "b"] {
+        let rc = unsafe {
+            fh_parent_set_add(
+                set,
+                label.as_ptr(),
+                label.len(),
+                FH_C_FASTA,
+                data.as_ptr(),
+                data.len(),
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, FH_OK);
+    }
+    let mut failed = 0;
+    loop {
+        let (mut r, mut err) = (ptr::null_mut(), ptr::null_mut());
+        fail_writes(1 << failed);
+        let rc = unsafe {
+            fh_engine_verify_parent_links(
+                e,
+                FH_C_FASTA,
+                data.as_ptr(),
+                data.len(),
+                set,
+                0,
+                &mut r,
+                &mut err,
+            )
+        };
+        fail_writes(0);
+        if rc == FH_OK {
+            unsafe { fh_parentlinks_free(r) };
+            break;
+        }
+        assert_eq!(rc, FH_E_RANGE, "text {failed}");
+        assert!(r.is_null());
+        assert!(message(err).contains("does not fit in memory"));
+        failed += 1;
+    }
+    // The view, each parent's metadata and limits, and the target's limits.
+    assert_eq!(failed, 6);
+    unsafe { fh_parent_set_free(set) };
+
+    // An error document: the error keeps its code and gives its message.
+    let migrate = |container, which| {
+        let (mut r, mut err) = (ptr::null_mut(), ptr::null_mut());
+        fail_writes(which);
+        let rc = unsafe {
+            fh_engine_migrate_bytes(
+                e,
+                container,
+                data.as_ptr(),
+                data.len(),
+                br#"{"check_only":true}"#.as_ptr(),
+                19,
+                &mut r,
+                &mut err,
+            )
+        };
+        fail_writes(0);
+        unsafe { fh_migrated_free(r) };
+        (rc, (!err.is_null()).then(|| message(err)))
+    };
+    let (rc, text) = migrate(99, 1);
+    assert_eq!(rc, FH_E_INVALID_ARGUMENT);
+    assert_eq!(
+        text.unwrap(),
+        "bad-options: container 99 is not an FH_C_* value"
+    );
+    let (rc, text) = migrate(99, 0);
+    assert_eq!(rc, FH_E_INVALID_ARGUMENT);
+    assert!(text.unwrap().starts_with(r#"{"reportVersion":"#));
+    // The report, then also the document that says so.
+    let (rc, text) = migrate(FH_C_FASTA, 0b01);
+    assert_eq!(rc, FH_E_RANGE);
+    let text = text.unwrap();
+    assert!(
+        text.starts_with('{') && text.contains("handing the migrate report"),
+        "{text}"
+    );
+    let (rc, text) = migrate(FH_C_FASTA, 0b11);
+    assert_eq!(rc, FH_E_RANGE);
+    assert_eq!(
+        text.unwrap(),
+        "out of memory: memory ran out handing the migrate report to the C caller"
+    );
+    assert_eq!(migrate(FH_C_FASTA, 0), (FH_OK, None));
+
+    // The ledger.
+    let (mut r, mut err) = (ptr::null_mut(), ptr::null_mut());
+    let rc = unsafe {
+        fh_engine_migrate_bytes(
+            e,
+            FH_C_FASTA,
+            data.as_ptr(),
+            data.len(),
+            ptr::null(),
+            0,
+            &mut r,
+            &mut err,
+        )
+    };
+    assert_eq!(rc, FH_OK);
+    let (mut p, mut n) = (data.as_ptr(), 7usize);
+    fail_writes(1);
+    let rc = unsafe { fh_migrated_ledger_json(r, ptr::null(), 0, &mut p, &mut n, &mut err) };
+    assert_eq!((rc, p.is_null(), n), (FH_E_RANGE, true, 0));
+    assert!(message(err).contains("handing the ledger to the C caller"));
+    let rc = unsafe { fh_migrated_ledger_json(r, ptr::null(), 0, &mut p, &mut n, &mut err) };
+    assert_eq!(rc, FH_OK);
+    unsafe { fh_migrated_free(r) };
+    unsafe { fh_engine_free(e) };
+}

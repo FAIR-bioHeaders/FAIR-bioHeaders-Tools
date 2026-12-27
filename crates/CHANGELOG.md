@@ -8,10 +8,13 @@ are released together from `core-vX.Y.Z` tags; see
 ## Unreleased
 
 - **The C ABI's JSON texts are counted and written once, in the shared layer**
-  (specs/021 PR-12): the migrate report and error documents, `fh_result_json`,
-  `fh_parentlinks_json`, the applied limits and a parent's metadata. Their
-  bytes are unchanged and `fhcore.h` is the same (ABI 0.8). When memory for
-  one cannot be had the call is `FH_E_RANGE`; until now the process aborted.
+  (specs/021 PR-12): the migrate report, error documents and ledger,
+  `fh_result_json`, `fh_parentlinks_json`, the applied limits and a parent's
+  metadata. Their bytes are unchanged; `fhcore.h` changes in two comments only
+  (ABI 0.8). When memory for the text cannot be had the call is `FH_E_RANGE`
+  (`fh_result_json` then gives NULL and 0), and an error keeps its code with
+  its message as plain text; until now the process aborted. Other allocations
+  that fail still abort.
 - **A chunked SeqCol in the Wasm module returns `FH_E_RANGE` when memory runs
   out holding the FHR header** (specs/021 PR-11). Its buffer grew infallibly,
   so a gzip input with a long header line could trap.

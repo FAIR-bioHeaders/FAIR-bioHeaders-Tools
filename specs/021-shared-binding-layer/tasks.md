@@ -145,9 +145,9 @@ lines in its description.
 ## Phase 12: User Story 2 — PR-12 C ABI onto the layer (bug hunt)
 
 - [X] T044 [US2] Replace `migrate_failure`, `migrate_bad_options`, `migrate_options`, `migrated_result`'s document and `camel_document` in `crates/fair-bioheaders-tools-capi/src/lib.rs` with `binding::options`, `binding::failure` and `binding::document::write(.., KeyStyle::Camel)`
-- [X] T045 [US2] Move the in-scope C ABI documents (report, header report, combine/strip/convert, parent links, FHGM, SeqCol, vital stats) onto the same walkers, with size limits checked by `binding::document::count` before writing (FR-017)
-- [ ] T046 [US2] Confirm `fhcore.h` is unchanged (the `header` job) and ABI stays 0.8; shrink `known-differences.json`
-- [ ] T047 [US6] Bug-hunt review of the C ABI's error and memory paths
+- [X] T045 [US2] Move the in-scope C ABI documents (report, header report, combine/strip/convert, parent links, FHGM, SeqCol, vital stats) onto the same walkers, with size limits checked by `binding::document::count` before writing (FR-017) (As done: the C ABI has JSON only for reports, parent links, a parent's metadata, the applied limits and migrate; the rest are typed accessors. It has no size limit of its own on a document, so `count` is used by the writer only.)
+- [X] T046 [US2] Confirm `fhcore.h` is unchanged (the `header` job) and ABI stays 0.8; shrink `known-differences.json` (No declaration changes; two comments do, where they said what memory running out does. `capi` was already empty in `known-differences.json`.)
+- [X] T047 [US6] Bug-hunt review of the C ABI's error and memory paths
 
 ---
 
