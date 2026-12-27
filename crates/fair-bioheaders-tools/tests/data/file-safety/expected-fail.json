@@ -10,6 +10,8 @@
     {"case": "name-of-long-characters", "writer": "AtomicOutput", "finding": "F13"},
     {"case": "set-group-id-is-not-copied", "writer": "strip_path", "finding": "F1"},
     {"case": "set-group-id-is-not-copied", "writer": "combine_path", "finding": "F1"},
+    {"case": "set-user-id-is-not-copied", "writer": "strip_path", "finding": "F1", "on": "root"},
+    {"case": "set-user-id-is-not-copied", "writer": "combine_path", "finding": "F1", "on": "root"},
     {"case": "sticky-is-not-copied", "writer": "strip_path", "finding": "F1"},
     {"case": "sticky-is-not-copied", "writer": "combine_path", "finding": "F1"},
     {"case": "temporary-name", "writer": "strip_path", "finding": "F7"}

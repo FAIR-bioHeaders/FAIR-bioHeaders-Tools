@@ -2242,6 +2242,35 @@ fn a_source_failing_in_its_first_piece_under_auto_holds_no_copy() {
 /// The shared file-safety cases that need a hook (specs/021
 /// contracts/host-file-safety.md FS-7, FS-12); `tests/file_safety.rs` runs
 /// the rest.
+/// A change waits for the input it was set for, and is not lost.
+#[test]
+fn a_test_change_is_for_one_input_and_is_not_replaced() {
+    use super::file::tests_hook;
+    let engine = engine();
+    let dir = scratch("hook");
+    let migrate = |input: &std::path::Path, out: &str| {
+        let mut paths = MigratePaths::new(input);
+        paths.output = Some(dir.join(out));
+        let m = engine
+            .migrate_path(Container::Fasta, &paths, &MigrateOptions::default())
+            .unwrap();
+        codes(&m.commit().unwrap().diagnostics).contains(&"MIGRATE.input-changed")
+    };
+    let (one, other) = (dir.join("one.fa"), dir.join("other.fa"));
+    for input in [&one, &other] {
+        std::fs::write(input, fasta_of(&fhr21())).unwrap();
+    }
+    tests_hook::change_between_passes(&one, b">s\nACGT\n".to_vec());
+    assert!(!migrate(&other, "a.fa") && !tests_hook::done());
+    let second = std::panic::catch_unwind(|| {
+        tests_hook::change_between_passes(&other, Vec::new());
+    });
+    assert!(second.is_err());
+    // The second took the first's place, and is used up here.
+    migrate(&other, "b.fa");
+    assert!(tests_hook::done());
+}
+
 #[path = "../../tests/file_safety_cases/mod.rs"]
 #[cfg_attr(not(unix), allow(dead_code))]
 mod file_safety_cases;

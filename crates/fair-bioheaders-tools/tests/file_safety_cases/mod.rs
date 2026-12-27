@@ -31,14 +31,17 @@ impl Outcome {
     }
 }
 
+/// Every case, also those for other platforms.
+pub fn all() -> Vec<Json> {
+    let all: Json = serde_json::from_str(CASES).unwrap();
+    all["cases"].as_array().unwrap().clone()
+}
+
 /// The cases in the half `race` that hold on this platform.
 pub fn applicable(race: bool) -> Vec<Json> {
-    let all: Json = serde_json::from_str(CASES).unwrap();
-    let cases = all["cases"].as_array().unwrap();
-    let chosen: Vec<Json> = cases
-        .iter()
+    let chosen: Vec<Json> = all()
+        .into_iter()
         .filter(|c| has_tag(c, "race") == race && tags(c).all(tag_holds))
-        .cloned()
         .collect();
     assert!(!chosen.is_empty() || cfg!(not(unix)));
     chosen
@@ -62,7 +65,7 @@ pub fn has_tag(case: &Json, tag: &str) -> bool {
     tags(case).any(|t| t == tag)
 }
 
-fn tag_holds(tag: &str) -> bool {
+pub fn tag_holds(tag: &str) -> bool {
     match tag {
         "unix" => cfg!(unix),
         "linux" => cfg!(target_os = "linux"),
@@ -71,6 +74,8 @@ fn tag_holds(tag: &str) -> bool {
         "non-utf8" => cfg!(target_os = "linux"),
         "needs-symlink-privilege" => can_link(),
         "root-skips" => !writes_into_read_only_directories(),
+        // In `expected-fail.json` only.
+        "root" => cfg!(unix) && writes_into_read_only_directories(),
         // `race` chooses the half; the engine runs every Unicode case.
         "race" | "unicode-version-sensitive" => true,
         other => panic!("unknown tag {other}"),

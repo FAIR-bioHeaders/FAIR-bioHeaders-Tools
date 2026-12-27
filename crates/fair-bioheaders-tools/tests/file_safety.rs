@@ -65,14 +65,41 @@ fn the_case_file_matches_its_schema() {
     // An entry names a case that is there, and the finding it waits for.
     let listed = read(root.join("tests/data/file-safety/expected-fail.json"));
     assert_eq!(listed["version"], 1);
+    let mut seen = std::collections::BTreeSet::new();
     for entry in listed["entries"].as_array().unwrap() {
-        let case = text(entry, "case");
-        assert!(ids.contains(case) || case == "temporary-name", "{case}");
-        assert!(!text(entry, "finding").is_empty() && !text(entry, "writer").is_empty());
+        assert!(!text(entry, "finding").is_empty());
         assert!(matches!(
             entry["on"].as_str(),
-            None | Some("linux" | "macos")
+            None | Some("linux" | "macos" | "root")
         ));
+        assert!(seen.insert((text(entry, "case"), text(entry, "writer"))));
+        assert!(is_run(entry), "nothing runs {entry}");
+    }
+    // Such an entry would hide nothing and be noticed by nobody.
+    for (case, writer) in [
+        ("no-such-case", "strip_path"),
+        ("sticky-is-not-copied", "strip"),
+        ("fifo-input", "strip_path"),
+        ("temporary-name", "combine_path"),
+    ] {
+        let entry = serde_json::json!({"case": case, "writer": writer});
+        assert!(!is_run(&entry), "{entry}");
+    }
+}
+
+/// Whether a test runs what an entry of `expected-fail.json` names, and so
+/// notices when it passes: a case with one of its writers, on this platform
+/// too when the entry's `on` holds here.
+fn is_run(entry: &Json) -> bool {
+    let (id, writer) = (text(entry, "case"), text(entry, "writer"));
+    if id == "temporary-name" {
+        return writer == "strip_path"; // strip_names_its_temporary_file_as_agreed
+    }
+    let here = entry["on"].as_str().is_some_and(cases::tag_holds);
+    let runs = |case: &Json| text(case, "id") == id && writers(case).contains(&writer);
+    match here {
+        true => applicable(false).iter().chain(&applicable(true)).any(runs),
+        false => cases::all().iter().any(runs),
     }
 }
 

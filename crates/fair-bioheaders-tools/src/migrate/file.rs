@@ -1554,6 +1554,9 @@ struct Pending {
     target: std::path::PathBuf,
     /// The identity of the input as opened (Unix).
     input: Option<paths::Identity>,
+    /// The input as named, for the test hook.
+    #[cfg(test)]
+    named: std::path::PathBuf,
 }
 
 impl PathMigration {
@@ -1567,7 +1570,11 @@ impl PathMigration {
         let PathMigration { migration, pending } = self;
         if let Some(pending) = pending {
             #[cfg(test)]
-            tests_hook::at(tests_hook::Moment::BeforeCommit, Some(&pending.target));
+            tests_hook::at(
+                tests_hook::Moment::BeforeCommit,
+                &pending.named,
+                Some(&pending.target),
+            );
             crate::engine::guard(|| target_is_not_input(&pending.target, pending.input.as_ref()))
                 .map_err(|e| e.with_context(&migration))?;
             pending
@@ -1714,7 +1721,11 @@ impl Engine {
             }
             let seen = paths::check_paths_identity(paths)?;
             #[cfg(test)]
-            tests_hook::at(tests_hook::Moment::AfterCheck, paths.output.as_deref());
+            tests_hook::at(
+                tests_hook::Moment::AfterCheck,
+                &paths.input,
+                paths.output.as_deref(),
+            );
             let input = paths.input.as_path();
             // One handle serves both passes (rewound for pass 2): the
             // second read is of the file the first read.
@@ -1746,7 +1757,11 @@ impl Engine {
             let mut core = Core::new(self, container, Cow::Borrowed(options), &mut every_step)?;
             read_all(&mut file, input, |chunk| core.hash(chunk))?;
             #[cfg(test)]
-            tests_hook::at(tests_hook::Moment::BetweenPasses, paths.output.as_deref());
+            tests_hook::at(
+                tests_hook::Moment::BetweenPasses,
+                &paths.input,
+                paths.output.as_deref(),
+            );
             let phase = core.end_hash()?;
             let MigratePhase::Write { .. } = phase else {
                 let MigratePhase::Done(m) = phase else {
@@ -1808,6 +1823,8 @@ impl Engine {
                 output,
                 target: target.to_path_buf(),
                 input: opened,
+                #[cfg(test)]
+                named: input.to_path_buf(),
             });
             Ok(PathMigration { migration, pending })
         })
@@ -1892,9 +1909,13 @@ pub(crate) mod tests_hook {
     }
 
     /// Do `what` at `moment` of the next `migrate_path` of `input` on this
-    /// thread (and of its commit).
+    /// thread (and of its commit). One change at a time: setting another
+    /// before the first has happened is a mistake in the test.
     pub(crate) fn set(moment: Moment, input: &Path, what: Change) {
-        NEXT.with(|n| *n.borrow_mut() = Some((moment, input.to_path_buf(), what)));
+        let waiting = NEXT.with(|n| n.replace(Some((moment, input.to_path_buf(), what))));
+        if let Some((_, input, _)) = waiting {
+            panic!("the change set for {input:?} has not happened");
+        }
     }
 
     /// Whether what was set has been done.
@@ -1903,10 +1924,13 @@ pub(crate) mod tests_hook {
         NEXT.with(|n| n.borrow().is_none())
     }
 
-    pub(super) fn at(moment: Moment, output: Option<&Path>) {
+    pub(super) fn at(moment: Moment, input: &Path, output: Option<&Path>) {
         #[cfg(not(unix))]
         let _ = output; // Only the Unix link case uses it.
-        let next = NEXT.with(|n| n.borrow_mut().take_if(|(when, _, _)| *when == moment));
+        let next = NEXT.with(|n| {
+            n.borrow_mut()
+                .take_if(|(when, of, _)| *when == moment && of == input)
+        });
         let Some((_, input, what)) = next else {
             return;
         };

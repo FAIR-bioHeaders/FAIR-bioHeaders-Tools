@@ -37,5 +37,6 @@ tables; a host with older ones records what it gives.
 ## `expected-fail.json`
 
 What the Rust engine does not do yet: the `case`, the `writer`, the finding (`F-n`, spec 021) and,
-when only one platform shows it, `on`. An entry that passes fails the run, so the file only
+when only one platform shows it, `on` (`linux`, `macos`, or `root`: a Unix user whom permission
+bits do not hold, whose writes also keep a set-user-ID bit the kernel clears for others). An entry that passes fails the run, so the file only
 shrinks. `temporary-name` is a check of the Rust runner's own.
