@@ -167,6 +167,30 @@ fn resolve_final(path: &Path) -> Result<PathBuf, MigrateError> {
     ))
 }
 
+/// Whether `path`, whose links end at `resolved`, names an open descriptor
+/// (`/dev/stdout`, `/dev/fd/N`, `/proc/self/fd/N`), itself or through a link.
+/// A written role never does, whatever is behind the descriptor (FS-3 of
+/// specs/021 contracts/host-file-safety.md): a file would be replaced under
+/// the process that has it open, and a pipe has a link text (`pipe:[N]`)
+/// that names no file and so looks like a new path.
+fn names_descriptor(path: &Path, resolved: &Path) -> bool {
+    let mut at = path.to_path_buf();
+    for _ in 0..=MAX_LINKS {
+        if crate::strip::descriptor_number(&at).is_some() {
+            return true;
+        }
+        let Ok(target) = std::fs::read_link(&at) else {
+            break;
+        };
+        at = at
+            .parent()
+            .map_or_else(|| target.clone(), |p| p.join(&target));
+    }
+    // Any other link the kernel follows although its text names nothing
+    // (`/proc/PID/fd/N` of a pipe).
+    std::fs::metadata(path).is_ok() && std::fs::symlink_metadata(resolved).is_err()
+}
+
 /// How a named path compares with another.
 struct Named {
     role: Role,
@@ -290,9 +314,20 @@ fn check_paths_unguarded(paths: &MigratePaths) -> Result<Option<Identity>, Migra
         .collect::<Result<_, _>>()?;
     // Kinds: the output, the report and each ledger are regular files or
     // new paths (a directory, FIFO, device or descriptor path is refused).
-    for n in &all {
+    for (n, (_, path)) in all.iter().zip(paths.named()) {
         if !n.role.written() {
             continue;
+        }
+        if names_descriptor(path, &n.resolved) {
+            return Err(MigrateError::usage(
+                UsageCode::BadOptions,
+                None,
+                format!(
+                    "{} ({}) is an open descriptor: it must be a regular file or a new path",
+                    n.role,
+                    path.display()
+                ),
+            ));
         }
         if n.exists.is_some() {
             let regular = std::fs::metadata(&n.resolved).is_ok_and(|m| m.is_file());
@@ -351,7 +386,15 @@ fn check_paths_unguarded(paths: &MigratePaths) -> Result<Option<Identity>, Migra
 pub struct AtomicOutput {
     temporary: PathBuf,
     target: PathBuf,
+    /// `None` once a write has failed.
     file: Option<File>,
+}
+
+fn write_failed() -> MigrateError {
+    MigrateError::engine(EngineError::State {
+        message: "an earlier write to the output failed: it is incomplete and replaces nothing"
+            .into(),
+    })
 }
 
 fn io(path: &Path, error: &std::io::Error) -> MigrateError {
@@ -376,9 +419,27 @@ fn random_suffix(attempt: u32) -> String {
         .collect()
 }
 
+/// NAME of a temporary file: the target's name, cut to at most 64 characters
+/// and 128 bytes, so that the whole stays within `NAME_MAX` (255 bytes).
+fn cut(name: &std::ffi::OsStr) -> OsString {
+    let text = name.to_string_lossy();
+    if name.len() <= 128 && text.chars().count() <= 64 {
+        return name.to_os_string();
+    }
+    let mut end = 0;
+    for (at, c) in text.char_indices().take(64) {
+        if at + c.len_utf8() > 128 {
+            break;
+        }
+        end = at + c.len_utf8();
+    }
+    OsString::from(&text[..end])
+}
+
 impl AtomicOutput {
     /// Resolve symbolic links in `target`, then create
-    /// `.NAME.fhmigrate-XXXXXX` beside it with exclusive create (and the
+    /// `.NAME.fhmigrate-XXXXXX` beside it (NAME the target's name, cut to 64
+    /// characters and 128 bytes) with exclusive create (and the
     /// target's permission bits when it exists). A target that exists and
     /// is not a regular file is `bad-options`; a temporary file that cannot
     /// be created is an I/O error, and nothing is touched.
@@ -389,11 +450,11 @@ impl AtomicOutput {
     fn create_unguarded(target: &Path) -> Result<AtomicOutput, MigrateError> {
         let resolved = resolve_final(target)?;
         let existing = std::fs::metadata(&resolved).ok();
-        if existing.as_ref().is_some_and(|m| !m.is_file()) {
+        if existing.as_ref().is_some_and(|m| !m.is_file()) || names_descriptor(target, &resolved) {
             return Err(MigrateError::usage(
                 UsageCode::BadOptions,
                 None,
-                format!("the output {} is not a regular file", resolved.display()),
+                format!("the output {} is not a regular file", target.display()),
             ));
         }
         let Some(name) = resolved.file_name() else {
@@ -410,7 +471,7 @@ impl AtomicOutput {
         let mut last_error = None;
         for attempt in 0..16 {
             let mut temporary_name = OsString::from(".");
-            temporary_name.push(name);
+            temporary_name.push(cut(name));
             temporary_name.push(".fhmigrate-");
             temporary_name.push(random_suffix(attempt));
             let temporary = directory.join(temporary_name);
@@ -448,17 +509,17 @@ impl AtomicOutput {
         &self.temporary
     }
 
-    /// Append `bytes` to the temporary file. Runs under the engine's panic
-    /// guard (M13.1).
+    /// Append `bytes` to the temporary file. A write that fails may have
+    /// written a part: every later write and the commit are then a state
+    /// error, so an incomplete file never replaces the target. Runs under
+    /// the engine's panic guard (M13.1).
     pub fn write_all(&mut self, bytes: &[u8]) -> Result<(), MigrateError> {
         crate::engine::guard(|| {
-            let Some(file) = self.file.as_mut() else {
-                // `commit` takes `self`: the file is open until then.
-                return Err(MigrateError::engine(EngineError::Internal {
-                    message: "AtomicOutput: written after its file was closed".into(),
-                }));
-            };
-            file.write_all(bytes).map_err(|e| io(&self.temporary, &e))
+            // Kept only when the write succeeds.
+            let mut file = self.file.take().ok_or_else(write_failed)?;
+            file.write_all(bytes).map_err(|e| io(&self.temporary, &e))?;
+            self.file = Some(file);
+            Ok(())
         })
     }
 
@@ -471,11 +532,7 @@ impl AtomicOutput {
     }
 
     fn commit_unguarded(mut self) -> Result<(), MigrateError> {
-        let Some(file) = self.file.take() else {
-            return Err(MigrateError::engine(EngineError::Internal {
-                message: "AtomicOutput: committed after its file was closed".into(),
-            }));
-        };
+        let file = self.file.take().ok_or_else(write_failed)?;
         let result = (|| {
             let mut file = file;
             file.flush().map_err(|e| io(&self.temporary, &e))?;
@@ -764,6 +821,69 @@ mod tests {
         assert!(err.to_string().contains("link loop"), "{err}");
         assert!(AtomicOutput::create(&dir.join("a")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_write_can_not_be_committed() {
+        let dir = scratch("failed-write");
+        let target = dir.join("out.fa");
+        std::fs::write(&target, b"old").unwrap();
+        let mut output = AtomicOutput::create(&target).unwrap();
+        output.write_all(b"new").unwrap();
+        // A handle that cannot be written, as on a full disk.
+        output.file = Some(File::open(&target).unwrap());
+        let e = output.write_all(b"more").unwrap_err();
+        assert!(matches!(e.engine_error(), Some(EngineError::Io { .. })));
+        let state = |r: Result<(), MigrateError>| {
+            let e = r.unwrap_err();
+            assert!(
+                matches!(e.engine_error(), Some(EngineError::State { .. })),
+                "{e}"
+            );
+        };
+        state(output.write_all(b"more"));
+        let temporary = output.temporary_path().to_path_buf();
+        assert!(temporary.exists());
+        state(output.commit());
+        assert!(!temporary.exists());
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+    }
+
+    #[test]
+    fn a_temporary_name_is_cut_at_a_character() {
+        let long = |name: &str| cut(name.as_ref()).into_string().unwrap();
+        assert_eq!(long("out.fa"), "out.fa");
+        assert_eq!(long(&"n".repeat(64)), "n".repeat(64));
+        assert_eq!(long(&"n".repeat(250)), "n".repeat(64));
+        assert_eq!(long(&"\u{e9}".repeat(65)), "\u{e9}".repeat(64));
+        // 128 is not a multiple of 3.
+        assert_eq!(long(&"\u{20ac}".repeat(80)), "\u{20ac}".repeat(42));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let name = std::ffi::OsStr::from_bytes(b"out\xff.fa");
+            assert_eq!(cut(name), name, "a short name is kept exactly");
+        }
+    }
+
+    /// A descriptor of a regular file (`> file`) is refused like a pipe's.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_descriptor_is_never_written() {
+        use std::os::fd::AsRawFd;
+        let dir = scratch("descriptor");
+        std::fs::write(dir.join("in.fa"), b"x").unwrap();
+        let open = File::create(dir.join("redirected")).unwrap();
+        let descriptor = PathBuf::from(format!("/dev/fd/{}", open.as_raw_fd()));
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&descriptor, &link).unwrap();
+        for path in [&descriptor, &link] {
+            let mut paths = MigratePaths::new(dir.join("in.fa"));
+            paths.report = Some(path.clone());
+            assert_eq!(code(check_paths(&paths)), Some(UsageCode::BadOptions));
+            let e = AtomicOutput::create(path).unwrap_err();
+            assert_eq!(e.usage_code(), Some(UsageCode::BadOptions), "{e}");
+        }
     }
 
     #[test]

@@ -1729,20 +1729,24 @@ impl Engine {
             let input = paths.input.as_path();
             // One handle serves both passes (rewound for pass 2): the
             // second read is of the file the first read.
-            let directory =
-                || MigrateError::bad_options(format!("input {} is a directory", input.display()));
-            let mut file = std::fs::File::open(input).map_err(|e| {
-                // Windows refuses to open a directory as a file (access
-                // denied): the input is still the caller's argument.
-                if std::fs::metadata(input).is_ok_and(|m| m.is_dir()) {
-                    directory()
-                } else {
-                    MigrateError::engine(EngineError::io_at(input, &e))
-                }
-            })?;
-            if file.metadata().is_ok_and(|m| m.is_dir()) {
-                return Err(directory());
-            }
+            let kind = |m: &std::fs::Metadata| match m.is_file() {
+                true => Ok(()),
+                false if m.is_dir() => Err(MigrateError::bad_options(format!(
+                    "input {} is a directory",
+                    input.display()
+                ))),
+                false => Err(MigrateError::bad_options(format!(
+                    "input {} is not a regular file: migrate reads it twice; spool standard input \
+                     or a pipe to a file first, or use migrate_stream",
+                    input.display()
+                ))),
+            };
+            let unreadable = |e| MigrateError::engine(EngineError::io_at(input, &e));
+            // Before it is opened: a FIFO nobody writes to would hold the
+            // open for ever, and Windows cannot open a directory.
+            kind(&std::fs::metadata(input).map_err(unreadable)?)?;
+            let mut file = std::fs::File::open(input).map_err(unreadable)?;
+            kind(&file.metadata().map_err(unreadable)?)?;
             let opened = paths::opened_identity(&file);
             if seen.is_some() && opened != seen {
                 return Err(MigrateError::usage(
@@ -1796,8 +1800,8 @@ impl Engine {
             let mut piece = Vec::new();
             std::io::Seek::rewind(&mut file).map_err(|e| {
                 MigrateError::bad_options(format!(
-                    "input {} is not seekable ({e}): migrate reads it twice; spool standard \
-                     input or a pipe to a file first, or use migrate_stream",
+                    "input {} is not seekable ({e}): migrate reads it twice; copy it to another \
+                     file system first, or use migrate_stream",
                     input.display()
                 ))
             })?;

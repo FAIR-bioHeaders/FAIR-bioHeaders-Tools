@@ -1235,7 +1235,7 @@ impl Engine {
 
 /// The descriptor number `path` names on Unix: `/dev/stdout` (1),
 /// `/dev/stderr` (2), `/dev/fd/N` and `/proc/self/fd/N`; None otherwise.
-fn descriptor_number(path: &Path) -> Option<u32> {
+pub(crate) fn descriptor_number(path: &Path) -> Option<u32> {
     if !cfg!(unix) {
         return None;
     }

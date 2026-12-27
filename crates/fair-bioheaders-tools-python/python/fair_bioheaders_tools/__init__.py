@@ -2231,7 +2231,10 @@ class AtomicOutput:
     or :meth:`close`, without a commit deletes it. A write or a commit
     after a commit (also a failed one) or after :meth:`close` raises
     ``RuntimeError``, as does a :meth:`close` from another thread during a
-    write (that write's file is deleted). ``engine`` gives an error document
+    write (that write's file is deleted). After a write that failed
+    (``OSError``: a full disk) the file is incomplete: another write or a
+    commit raises :class:`StateError` and the target is kept. ``engine``
+    gives an error document
     its provenance; by default that of ``Engine()``, a ``family-1`` engine
     with the default limits."""
 

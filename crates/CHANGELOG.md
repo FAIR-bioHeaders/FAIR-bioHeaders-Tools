@@ -7,6 +7,17 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **`migrate` file to file: four fixes** (specs/021 PR-15), in the engine, the C
+  ABI and Python:
+  - an input that is not a regular file is `bad-options` before it is opened;
+    a FIFO nobody writes to blocked the call for ever (F11);
+  - an output whose name is longer than 237 bytes works: the temporary file's
+    name holds at most 64 characters and 128 bytes of it (F13);
+  - `/dev/stdout` and other descriptor paths, also through a link, are
+    `bad-options` as an output, report or ledger. A pipe passed the path check
+    and failed later as an I/O error; a redirected file was replaced (F15);
+  - after a write to an `AtomicOutput` that failed (a full disk), a commit is a
+    state error. It renamed the incomplete file over the target (F17).
 - **Python: an engine error's message names its kind**, as the C ABI's and the
   Wasm module's do (specs/021 PR-13): `invalid argument: limit header_bytes
   must be positive` was `limit header_bytes must be positive`. So do
