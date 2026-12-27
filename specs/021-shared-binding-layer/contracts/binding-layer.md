@@ -23,7 +23,8 @@ Only the layer:
 Each binding only: converts its transport into bytes and values (C pointers and lengths, Python
 objects, Wasm memory), calls the layer, reserves the planned room (Wasm only), and hands the
 result back in its transport (an `fh_rc` and out-pointers; a Python value or exception; the Wasm
-result table). A binding MUST NOT parse options, build document trees, choose error codes or
+result table). PyO3's engine constructor has no JSON to read: its arguments are typed Python
+values, which it hands to `EngineBuilder` as they are. A binding MUST NOT parse options, build document trees, choose error codes or
 compute room itself.
 
 ## BL-2 Options
@@ -33,7 +34,7 @@ compute room itself.
 - `binding::options::migrate(engine, json, reserve) -> Result<Migrate { options, later }, Failure>`;
   `later` is the `RoomPlan` of each later call of a stream.
 - `binding::options::migrate_part(engine, key, json, reserve)`: PyO3's per-argument parts
-  (`MigrateOptions::from_part_json`).
+  (`MigrateOptions::from_part_json_in_steps`).
 - `binding::options::ledger_entry(engine, json, reserve) -> Result<Option<LedgerEntry>, Failure>` (today
   `ledger_entry`, `crates/fair-bioheaders-tools-wasm/src/api.rs:2369-2433`, Wasm only; PyO3 builds it from a dict).
 - `reserve` is a callback, `FnMut(&RoomPlan) -> Result<(), Failure>`: the Wasm module reserves the
@@ -66,7 +67,7 @@ compute room itself.
 | `MigrateError::Usage` | `FH_E_INVALID_ARGUMENT` | its M6.5 code | M9.2 |
 | `MigrateError::OutOfMemory` | `FH_E_RANGE` | none | M9.2 when it fits |
 | `MigrateError::Engine { error }` | `error`'s own code | none | M9.2 |
-| `EngineError::*`, `VerifyError::*`, `CombineError::*` (non-migrate) | as each binding maps it today, unchanged | as today | as today |
+| `EngineError::*`, `VerifyError::*`, `CombineError::*` (non-migrate) | as each binding maps it today, unchanged (PyO3's message names the kind since PR-13, as the others' do) | as today | as today |
 | a binding argument that never reaches the engine (unknown container, bad path) | `FH_E_INVALID_ARGUMENT` | `bad-options` | M9.2 (migrate) |
 | host misuse of a stream's state | `FH_E_STATE` | none | none |
 
@@ -94,8 +95,7 @@ stays (specs/020 T054a) and shows in the table:
 - when two parts are bad, PyO3 reports the first of `operations`, `edits`, `ledger`, and the others
   the first in the document (`part_expect`).
 
-Everything else that differs today is in `known-differences.json`, which the runners require
-exactly.
+Nothing else differs since PR-13: `known-differences.json` is empty, and the runners require that.
 
 ## BL-5 Room
 

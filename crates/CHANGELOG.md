@@ -7,6 +7,21 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **Python: an engine error's message names its kind**, as the C ABI's and the
+  Wasm module's do (specs/021 PR-13): `invalid argument: limit header_bytes
+  must be positive` was `limit header_bytes must be positive`. So do
+  `incompatible profile:`, `invalid state:`, `internal error:` and, for an I/O
+  error without an errno, `I/O error:`. The exception classes are the same.
+- **Python's migrate options, errors and results come from the shared layer**
+  (specs/021 PR-13); the results are equal to before. The native module's
+  header report has its keys in the document's order (`reference_raises`
+  before `raised`); the public `HeaderReportResult` is unchanged.
+- **Python: memory that runs out while a result or an exception is built is
+  `MemoryError`** (specs/021 PR-13). Until now a `PanicException` was raised
+  or, for an exception's message, the process aborted. An exception never
+  arrives without its attributes: when one cannot be built, what is raised is
+  a plain `MemoryError`. Reading a call's arguments is PyO3's own code and can
+  still panic or abort when no memory is left at all.
 - **The C ABI's JSON texts are counted and written once, in the shared layer**
   (specs/021 PR-12): the migrate report, error documents and ledger,
   `fh_result_json`, `fh_parentlinks_json`, the applied limits and a parent's

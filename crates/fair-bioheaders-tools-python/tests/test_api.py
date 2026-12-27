@@ -541,6 +541,24 @@ def test_finished_stream_refuses_use():
         stream.finish()
 
 
+def test_a_failure_names_its_kind():
+    """Every binding words a failure as the engine does (specs/021 BL-4)."""
+    engine = fht.Engine("python")._native
+    stream = engine.stream("validate", "metadata-yaml")
+    stream.close()
+    for call in (stream.finish, lambda: stream.feed(b"")):
+        with pytest.raises(fht.StateError) as state:
+            call()
+        assert str(state.value) == "invalid state: the stream is finished"
+    with pytest.raises(OSError) as io_error:  # no errno: no strerror
+        engine.verify_path("verify", "fasta", "a\0b")
+    assert io_error.value.errno is None
+    assert str(io_error.value).startswith("I/O error: ")
+    if hasattr(engine, "_test_panic"):
+        with pytest.raises(fht.InternalError, match="^internal error: "):
+            engine._test_panic()
+
+
 def test_internal_failures_are_contained():
     from fair_bioheaders_tools import _native
 

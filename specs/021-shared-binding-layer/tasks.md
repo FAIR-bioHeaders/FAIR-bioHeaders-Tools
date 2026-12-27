@@ -153,10 +153,10 @@ lines in its description.
 
 ## Phase 13: User Story 2 — PR-13 PyO3 onto the layer (bug hunt)
 
-- [ ] T048 [US2] Implement a `PyBuilder` sink in `crates/fair-bioheaders-tools-python/src/migrate.rs` and replace `json_to_py` over `serde_json::Value` (`migrate.rs:46`) for in-scope documents; where PyO3 applies a document size limit, check it with `binding::document::count` (FR-017)
-- [ ] T049 [US2] Route `options`, `options_part`, `migrate_err` and `ledger_merge` in `crates/fair-bioheaders-tools-python/src/migrate.rs` and the matching paths in `crates/fair-bioheaders-tools-python/src/lib.rs` through `binding::options` and `binding::failure`
-- [ ] T050 [US2] Empty `crates/fair-bioheaders-tools/tests/data/binding/known-differences.json` (SC-006)
-- [ ] T051 [US6] Bug-hunt review of the PyO3 paths
+- [X] T048 [US2] Implement a `PyBuilder` sink in `crates/fair-bioheaders-tools-python/src/migrate.rs` and replace `json_to_py` over `serde_json::Value` (`migrate.rs:46`) for in-scope documents; where PyO3 applies a document size limit, check it with `binding::document::count` (FR-017) (As done: also the diagnostic, vital stats, header report and FHGM results. Reports, parent links, provenance and SeqCol keep their builders: the first three were released with tuples where the documents have objects, and SeqCol frees each array as it converts it. PyO3 has no document size limit.)
+- [X] T049 [US2] Route `options`, `options_part`, `migrate_err` and `ledger_merge` in `crates/fair-bioheaders-tools-python/src/migrate.rs` and the matching paths in `crates/fair-bioheaders-tools-python/src/lib.rs` through `binding::options` and `binding::failure`
+- [X] T050 [US2] Empty `crates/fair-bioheaders-tools/tests/data/binding/known-differences.json` (SC-006)
+- [X] T051 [US6] Bug-hunt review of the PyO3 paths
 
 **Checkpoint**: US2 is complete.
 

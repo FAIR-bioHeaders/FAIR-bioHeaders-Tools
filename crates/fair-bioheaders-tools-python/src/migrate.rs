@@ -25,50 +25,145 @@
 //! interpreter detached. Converting arguments and building the Python
 //! report, output and error objects hold it.
 
-use crate::{InternalError, MigrateUsageError, py_bytes, py_decimal, py_int, py_text, to_py_err};
+use crate::object::{self, Dict, List, ToPy, bytes, raised};
+use crate::{InternalError, MigrateUsageError, py_decimal, py_int};
+use fair_bioheaders_tools::EngineError;
+use fair_bioheaders_tools::binding::document::{
+    KeyStyle, MigrationDocument, Sink, Walk, write, write_file,
+};
+use fair_bioheaders_tools::binding::failure::{Failure, code};
+use fair_bioheaders_tools::binding::options::migrate_part;
+use fair_bioheaders_tools::binding::room::no_reserve;
 use fair_bioheaders_tools::migrate::{
     AtomicOutput, Ledger, LedgerEntry, MigrateError, MigrateOptions, MigratePaths, Migration,
     PathMigration,
 };
 use fair_bioheaders_tools::{Container, Engine};
-use pyo3::exceptions::{PyMemoryError, PyRuntimeError};
+use pyo3::exceptions::{PyMemoryError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyTuple};
+use pyo3::types::{PyBytes, PyString, PyTuple};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// A JSON value of an engine document as Python objects: numbers are
-/// `int` (exact, any size) or, for a decimal, `float` or, with
-/// `exact_decimals`, `decimal.Decimal` (as every other result converts
-/// them). A Python allocation that fails raises `MemoryError`; one that
-/// PyO3 cannot report as an error panics, which Python sees as
-/// `pyo3_runtime.PanicException`.
-pub(crate) fn json_to_py<'py>(
+/// An engine document as Python objects, built from its walker's events (no
+/// tree or text between): numbers are `int` (exact, any size) or, for a
+/// decimal, `float` or, with `exact_decimals`, `decimal.Decimal` (as every
+/// other result converts them). A Python allocation that fails raises
+/// `MemoryError`.
+pub(crate) fn document_to_py<'py>(
     py: Python<'py>,
-    value: &serde_json::Value,
+    document: &impl Walk,
     exact_decimals: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    use serde_json::Value as J;
-    Ok(match value {
-        J::Null => py.None().into_bound(py),
-        J::Bool(b) => b.into_pyobject(py)?.to_owned().into_any(),
-        J::Number(n) => number_to_py(py, &n.to_string(), exact_decimals)?,
-        J::String(s) => py_text(py, s)?,
-        J::Array(items) => {
-            let list = pyo3::types::PyList::empty(py);
-            for item in items {
-                list.append(json_to_py(py, item, exact_decimals)?)?;
-            }
-            list.into_any()
+    let mut builder = PyBuilder {
+        py,
+        exact_decimals,
+        open: Vec::new(),
+        done: None,
+    };
+    document.walk(&mut builder)?;
+    builder
+        .done
+        .ok_or_else(|| raised::<InternalError>("internal error: an empty document"))
+}
+
+/// The [`Sink`] of [`document_to_py`].
+struct PyBuilder<'py> {
+    py: Python<'py>,
+    exact_decimals: bool,
+    /// The containers begun and not ended, outermost first.
+    open: Vec<Open<'py>>,
+    /// The finished document.
+    done: Option<Bound<'py, PyAny>>,
+}
+
+enum Open<'py> {
+    List(List<'py>),
+    /// With the key the next value belongs to.
+    Dict(Dict<'py>, Option<Bound<'py, PyAny>>),
+}
+
+impl<'py> PyBuilder<'py> {
+    fn put(&mut self, value: Bound<'py, PyAny>) -> PyResult<()> {
+        match self.open.last_mut() {
+            None => self.done = Some(value),
+            Some(Open::List(list)) => list.append(value)?,
+            Some(Open::Dict(dict, key)) => match key.take() {
+                Some(key) => dict.set_item(key, value)?,
+                None => return Err(unbalanced()),
+            },
         }
-        J::Object(members) => {
-            let dict = PyDict::new(py);
-            for (key, item) in members {
-                dict.set_item(py_text(py, key)?, json_to_py(py, item, exact_decimals)?)?;
-            }
-            dict.into_any()
+        Ok(())
+    }
+
+    fn end(&mut self) -> PyResult<()> {
+        let value = match self.open.pop() {
+            Some(Open::List(list)) => list.to_py(self.py)?,
+            Some(Open::Dict(dict, None)) => dict.to_py(self.py)?,
+            Some(Open::Dict(_, Some(_))) | None => return Err(unbalanced()),
+        };
+        self.put(value)
+    }
+}
+
+/// A walker's events do not nest (a bug).
+fn unbalanced() -> PyErr {
+    raised::<InternalError>("internal error: a document's events do not nest")
+}
+
+impl Sink for PyBuilder<'_> {
+    type Error = PyErr;
+
+    fn begin_object(&mut self) -> PyResult<()> {
+        self.open.push(Open::Dict(Dict::new(self.py)?, None));
+        Ok(())
+    }
+
+    /// The PyO3 key style is the engine's own, `snake_case`.
+    fn key(&mut self, key: &str) -> PyResult<()> {
+        self.content_key(key)
+    }
+
+    fn content_key(&mut self, key: &str) -> PyResult<()> {
+        let text = key.to_py(self.py)?;
+        match self.open.last_mut() {
+            Some(Open::Dict(_, slot @ None)) => *slot = Some(text),
+            _ => return Err(unbalanced()),
         }
-    })
+        Ok(())
+    }
+
+    fn end_object(&mut self) -> PyResult<()> {
+        self.end()
+    }
+
+    fn begin_array(&mut self) -> PyResult<()> {
+        self.open.push(Open::List(List::new(self.py)?));
+        Ok(())
+    }
+
+    fn end_array(&mut self) -> PyResult<()> {
+        self.end()
+    }
+
+    fn string(&mut self, text: &str) -> PyResult<()> {
+        let text = text.to_py(self.py)?;
+        self.put(text)
+    }
+
+    fn number_text(&mut self, text: &str) -> PyResult<()> {
+        let number = number_to_py(self.py, text, self.exact_decimals)?;
+        self.put(number)
+    }
+
+    fn bool(&mut self, value: bool) -> PyResult<()> {
+        let value = value.to_py(self.py)?;
+        self.put(value)
+    }
+
+    fn null(&mut self) -> PyResult<()> {
+        self.put(self.py.None().into_bound(self.py))
+    }
 }
 
 /// A number's JSON text (the engine's exact text, `arbitrary_precision`).
@@ -83,69 +178,86 @@ fn number_to_py<'py>(
     let text = text.to_ascii_lowercase();
     if !text.contains(['.', 'e']) {
         if let Ok(i) = text.parse::<i64>() {
-            return Ok(i.into_pyobject(py)?.into_any());
+            return i.to_py(py);
         }
         // Beyond i64: from the exact value's bytes, never int(str) or
         // int(Decimal), which Python's integer string-conversion digit
         // limit bounds (int(Decimal) too under the pure-Python _pydecimal).
-        let exact = fair_bioheaders_tools::Number::parse_int(&text).map_err(|_| {
-            pyo3::exceptions::PyValueError::new_err(format!("not a JSON number: {text:.40}"))
-        })?;
+        let exact = fair_bioheaders_tools::Number::parse_int(&text)
+            .map_err(|_| raised::<PyValueError>(format!("not a JSON number: {text:.40}")))?;
         return py_int(py, &exact);
     }
     if exact_decimals {
         return py_decimal(py, &text);
     }
-    let f: f64 = text.parse().map_err(|_| {
-        pyo3::exceptions::PyValueError::new_err(format!("not a JSON number: {text:.40}"))
-    })?;
-    Ok(f.into_pyobject(py)?.into_any())
+    let f: f64 = text
+        .parse()
+        .map_err(|_| raised::<PyValueError>(format!("not a JSON number: {text:.40}")))?;
+    f.to_py(py)
 }
 
 /// A failed migrate call as the Python exception (module docs). Every
 /// exception but host misuse carries `document`, the M9.2 error document.
+pub(crate) fn failure_err(
+    py: Python<'_>,
+    engine: &Engine,
+    failure: Failure,
+    exact_decimals: bool,
+) -> PyErr {
+    object::error(failure_exception(py, engine, &failure, exact_decimals))
+}
+
+/// The exception of [`failure_err`]; `Err` is why there is none. The
+/// attributes are part of it: when memory runs out for one, what is raised
+/// is Python's own `MemoryError`, never the exception without them.
+fn failure_exception<'py>(
+    py: Python<'py>,
+    engine: &Engine,
+    failure: &Failure,
+    exact_decimals: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let exception = match (failure.error.as_deref(), failure.reason) {
+        // `OSError` takes the errno and the path from the engine's error.
+        (Some(MigrateError::Engine { error, .. }), _) => {
+            crate::engine_exception(py, error.clone())?
+        }
+        (Some(MigrateError::Usage { pointer, .. }), Some(reason)) => {
+            let message = failure.message.as_str().to_py(py)?;
+            let exception = object::exception::<MigrateUsageError>(py, [message])?;
+            object::set_attr(&exception, "code", reason)?;
+            object::set_attr(&exception, "pointer", pointer.as_deref())?;
+            exception
+        }
+        _ => crate::failure_exception(py, failure)?,
+    };
+    if let Some(document) = failure.document(engine) {
+        let document = document_to_py(py, &document, exact_decimals)?;
+        object::set_attr(&exception, "document", document)?;
+    }
+    Ok(exception)
+}
+
+/// [`failure_err`] of an engine call.
 pub(crate) fn migrate_err(
     py: Python<'_>,
     engine: &Engine,
-    e: &MigrateError,
+    e: MigrateError,
     exact_decimals: bool,
 ) -> PyErr {
-    let err = match e {
-        MigrateError::Usage { code, pointer, .. } => {
-            let err = MigrateUsageError::new_err(e.to_string());
-            let value = err.value(py);
-            // Attributes on a fresh exception instance only fail when
-            // memory runs out; the exception is raised either way.
-            let _ = value.setattr("code", code.as_str());
-            let _ = value.setattr("pointer", pointer.as_deref());
-            err
-        }
-        MigrateError::OutOfMemory { .. } => PyMemoryError::new_err(e.to_string()),
-        MigrateError::Engine { error, .. } => to_py_err(error.clone()),
-        _ => InternalError::new_err(e.to_string()),
-    };
-    match json_to_py(py, &e.to_json_value(engine), exact_decimals) {
-        Ok(document) => {
-            let _ = err.value(py).setattr("document", document);
-            err
-        }
-        // The document could not be built (memory): raise that instead,
-        // as the C ABI does when it cannot copy one.
-        Err(conversion) => conversion,
-    }
+    failure_err(py, engine, Failure::migrate(e), exact_decimals)
 }
 
 /// Host misuse of a handle's state: `RuntimeError`, plain text (T054a
 /// item 29; the C ABI's `FH_E_STATE`).
 fn misuse(message: &str) -> PyErr {
-    PyRuntimeError::new_err(message.to_owned())
+    raised::<PyRuntimeError>(message)
 }
 
 /// A container by name; an unknown one is `bad-options` (the C ABI's
 /// unknown `FH_C_*` value).
-pub(crate) fn container(name: &str) -> Result<Container, MigrateError> {
+pub(crate) fn container(name: &str) -> Result<Container, Failure> {
     crate::container(name).map_err(|_| {
-        MigrateError::bad_options(format!(
+        Failure::bad_argument(format!(
             "unknown container {name:?}; use 'auto', 'fasta', 'fhp-fasta', 'gfa', 'gff3', \
              'metadata-yaml' or 'metadata-json'"
         ))
@@ -154,18 +266,16 @@ pub(crate) fn container(name: &str) -> Result<Container, MigrateError> {
 
 /// A path argument: empty or holding NUL is `bad-options` (the C ABI's
 /// unreadable path).
-fn path_arg(path: Option<PathBuf>, what: &str) -> Result<Option<PathBuf>, MigrateError> {
+fn path_arg(path: Option<PathBuf>, what: &str) -> Result<Option<PathBuf>, Failure> {
     let Some(path) = path else {
         return Ok(None);
     };
     let bytes = path.as_os_str().as_encoded_bytes();
     if bytes.is_empty() {
-        return Err(MigrateError::bad_options(format!("{what} is empty")));
+        return Err(Failure::bad_argument(format!("{what} is empty")));
     }
     if bytes.contains(&0) {
-        return Err(MigrateError::bad_options(format!(
-            "{what} holds a NUL byte"
-        )));
+        return Err(Failure::bad_argument(format!("{what} holds a NUL byte")));
     }
     Ok(Some(path))
 }
@@ -177,7 +287,7 @@ pub(crate) fn paths(
     report: Option<PathBuf>,
     ledgers: Vec<PathBuf>,
     patch: Option<PathBuf>,
-) -> Result<MigratePaths, MigrateError> {
+) -> Result<MigratePaths, Failure> {
     let input = path_arg(Some(input), "input")?.unwrap_or_default();
     let mut paths = MigratePaths::new(input);
     paths.output = path_arg(output, "output")?;
@@ -192,7 +302,7 @@ pub(crate) fn paths(
 
 /// One part of the options (M2), given as JSON text: `operations`, `edits`
 /// or `ledger`. Each part is read on its own
-/// (`MigrateOptions::from_part_json`): it is one JSON value at most
+/// (`binding::options::migrate_part`): it is one JSON value at most
 /// `metadata_bytes` long under the options document's limits (M12, per
 /// part), so it cannot set another option, and a message names the part
 /// and counts positions from the start of its text.
@@ -200,10 +310,10 @@ fn options_part(
     engine: &Engine,
     key: &str,
     text: Option<&[u8]>,
-) -> Result<MigrateOptions, MigrateError> {
+) -> Result<MigrateOptions, Failure> {
     match text {
         None => Ok(MigrateOptions::default()),
-        Some(text) => MigrateOptions::from_part_json(engine, key, text),
+        Some(text) => migrate_part(engine, key, text, &mut no_reserve).map(|read| read.options),
     }
 }
 
@@ -215,7 +325,7 @@ pub(crate) fn options(
     ledger: Option<&[u8]>,
     check_only: bool,
     label: Option<String>,
-) -> Result<MigrateOptions, MigrateError> {
+) -> Result<MigrateOptions, Failure> {
     let mut options = MigrateOptions::default();
     options.operations = options_part(engine, "operations", operations)?.operations;
     options.edits = options_part(engine, "edits", edits)?.edits;
@@ -233,21 +343,24 @@ pub(crate) fn report_to_py<'py>(
     m: &Migration,
     exact_decimals: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    json_to_py(py, &m.to_json_value(engine), exact_decimals).map_err(|e| {
-        if e.is_instance_of::<PyMemoryError>(py) {
-            migrate_err(
-                py,
-                engine,
-                &MigrateError::out_of_memory_after(
-                    "memory ran out handing the migrate report to Python",
-                    m,
-                ),
-                exact_decimals,
-            )
-        } else {
-            e
-        }
-    })
+    document_to_py(py, &MigrationDocument::new(m, engine), exact_decimals)
+        .map_err(|e| no_report(py, engine, m, exact_decimals, e))
+}
+
+/// `e`, or for a `MemoryError` the out-of-memory error with its document.
+fn no_report(
+    py: Python<'_>,
+    engine: &Engine,
+    m: &Migration,
+    exact_decimals: bool,
+    e: PyErr,
+) -> PyErr {
+    if !e.is_instance_of::<PyMemoryError>(py) {
+        return e;
+    }
+    let message = "memory ran out handing the migrate report to Python";
+    let error = MigrateError::out_of_memory_after(message, m);
+    migrate_err(py, engine, error, exact_decimals)
 }
 
 /// `Engine.migrate`: the report, the output (`migrated` without
@@ -263,11 +376,11 @@ pub(crate) fn migrated_to_py<'py>(
     let report = report_to_py(py, engine, &m, exact_decimals)?;
     let report_json = report_text(py, engine, &m, exact_decimals)?;
     let output = match output {
-        Some(bytes) => py_bytes(py, &bytes).map_err(|_| {
+        Some(output) => bytes(py, &output).map_err(|_| {
             migrate_err(
                 py,
                 engine,
-                &MigrateError::out_of_memory_after(
+                MigrateError::out_of_memory_after(
                     "memory ran out handing the migrated output to Python; use a host with more \
                      memory, or migrate file to file",
                     &m,
@@ -277,7 +390,7 @@ pub(crate) fn migrated_to_py<'py>(
         })?,
         None => py.None().into_bound(py),
     };
-    PyTuple::new(py, [report, output, report_json])
+    object::tuple(py, [report, output, report_json])
 }
 
 /// The M9 document's JSON text (`Migration::to_json`, `snake_case`, numbers
@@ -288,36 +401,61 @@ pub(crate) fn report_text<'py>(
     m: &Migration,
     exact_decimals: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    py_text(py, &m.to_json(engine)).map_err(|e| {
+    write(&MigrationDocument::new(m, engine), KeyStyle::Snake)
+        .map_err(crate::failure_to_py)
+        .and_then(|text| utf8_to_py(py, &text))
+        .map_err(|e| no_report(py, engine, m, exact_decimals, e))
+}
+
+/// A document's text as a `str`, fallibly.
+fn utf8_to_py<'py>(py: Python<'py>, text: &[u8]) -> PyResult<Bound<'py, PyAny>> {
+    Ok(PyString::from_bytes(py, text)?.into_any())
+}
+
+/// The ledger (M8) with `entry` merged, as its file's text
+/// (the bytes `Ledger::rewrite_json` gives), so a ledger this engine reads but cannot write
+/// back is `bad-ledger`.
+pub(crate) fn ledger_merge(
+    engine: &Engine,
+    ledger: &[u8],
+    entry: Option<LedgerEntry>,
+    source: &str,
+) -> Result<Vec<u8>, Failure> {
+    let merge = || {
+        let mut merged = Ledger::from_json_with(engine, ledger, source)?;
+        if let Some(entry) = entry {
+            merged.insert(entry)?;
+        }
+        write_file(&merged.rewrite()?).map_err(|f| match f.code {
+            code::RANGE => MigrateError::out_of_memory(NO_LEDGER),
+            _ => EngineError::Internal { message: f.message }.into(),
+        })
+    };
+    merge().map_err(Failure::migrate)
+}
+
+const NO_LEDGER: &str = "memory ran out handing the ledger to Python";
+
+/// [`ledger_merge`]'s result as a `str`, or its exception.
+pub(crate) fn ledger_to_py<'py>(
+    py: Python<'py>,
+    engine: &Engine,
+    merged: Result<Vec<u8>, Failure>,
+    exact_decimals: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let text = merged.map_err(|f| failure_err(py, engine, f, exact_decimals))?;
+    utf8_to_py(py, &text).map_err(|e| {
         if e.is_instance_of::<PyMemoryError>(py) {
             migrate_err(
                 py,
                 engine,
-                &MigrateError::out_of_memory_after(
-                    "memory ran out handing the migrate report to Python",
-                    m,
-                ),
+                MigrateError::out_of_memory(NO_LEDGER),
                 exact_decimals,
             )
         } else {
             e
         }
     })
-}
-
-/// The ledger (M8) with `entry` merged: `Ledger::rewrite_json`, so a ledger
-/// this engine reads but cannot write back is `bad-ledger`.
-pub(crate) fn ledger_merge(
-    engine: &Engine,
-    ledger: &[u8],
-    entry: Option<LedgerEntry>,
-    source: &str,
-) -> Result<String, MigrateError> {
-    let mut merged = Ledger::from_json_with(engine, ledger, source)?;
-    if let Some(entry) = entry {
-        merged.insert(entry)?;
-    }
-    merged.rewrite_json()
 }
 
 /// What a `migrate_path` result has done with its output.
@@ -422,7 +560,7 @@ impl NativePathMigration {
         };
         if let Some(pm) = pending {
             py.detach(|| pm.commit())
-                .map_err(|e| migrate_err(py, &self.engine, &e, self.exact_decimals))?;
+                .map_err(|e| migrate_err(py, &self.engine, e, self.exact_decimals))?;
         }
         self.state()?.committed_ok = true;
         Ok(self.report.clone_ref(py))
@@ -434,7 +572,12 @@ impl NativePathMigration {
     /// and a `migrated` result before a successful `commit` (the entry
     /// would name an output that is not in place).
     #[pyo3(signature = (ledger, source))]
-    fn ledger_merge(&self, py: Python<'_>, ledger: &[u8], source: &str) -> PyResult<String> {
+    fn ledger_merge<'py>(
+        &self,
+        py: Python<'py>,
+        ledger: &[u8],
+        source: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
         if self.check_only {
             return Err(misuse(
                 "a check_only result writes no ledger: its would-be entry is in the report \
@@ -448,8 +591,8 @@ impl NativePathMigration {
             ));
         }
         let entry = self.entry.clone();
-        py.detach(|| ledger_merge(&self.engine, ledger, entry, source))
-            .map_err(|e| migrate_err(py, &self.engine, &e, self.exact_decimals))
+        let merged = py.detach(|| ledger_merge(&self.engine, ledger, entry, source));
+        ledger_to_py(py, &self.engine, merged, self.exact_decimals)
     }
 
     /// Delete an uncommitted output now (idempotent).
@@ -496,11 +639,11 @@ impl NativeAtomicOutput {
         target: PathBuf,
     ) -> PyResult<NativeAtomicOutput> {
         let target = path_arg(Some(target), "target")
-            .map_err(|e| migrate_err(py, engine, &e, false))?
+            .map_err(|f| failure_err(py, engine, f, false))?
             .unwrap_or_default();
         let output = py
             .detach(|| AtomicOutput::create(&target))
-            .map_err(|e| migrate_err(py, engine, &e, false))?;
+            .map_err(|e| migrate_err(py, engine, e, false))?;
         Ok(NativeAtomicOutput {
             engine: engine.clone(),
             slot: Mutex::new(Slot {
@@ -560,10 +703,11 @@ impl NativeAtomicOutput {
         } else if data.cast::<pyo3::types::PyByteArray>().is_ok()
             || data.cast::<pyo3::types::PyMemoryView>().is_ok()
         {
-            let copy = py.import("builtins")?.getattr("bytes")?.call1((data,))?;
+            let copy =
+                object::imported(py, c"builtins", "bytes")?.call1(object::tuple(py, [data])?)?;
             Some(copy.cast::<PyBytes>()?.as_bytes().to_vec())
         } else {
-            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+            return Err(raised::<PyTypeError>(format!(
                 "data must be bytes, bytearray or memoryview, not {}",
                 data.get_type().name()?
             )));
@@ -577,7 +721,7 @@ impl NativeAtomicOutput {
             }
         };
         self.put_back(py, output)?;
-        result.map_err(|e| migrate_err(py, &self.engine, &e, false))
+        result.map_err(|e| migrate_err(py, &self.engine, e, false))
     }
 
     /// Flush and sync the file, rename it over the target, sync the
@@ -587,7 +731,7 @@ impl NativeAtomicOutput {
     fn commit(&self, py: Python<'_>) -> PyResult<()> {
         let output = self.take(COMMITTED)?;
         py.detach(|| output.commit())
-            .map_err(|e| migrate_err(py, &self.engine, &e, false))
+            .map_err(|e| migrate_err(py, &self.engine, e, false))
     }
 
     /// Delete the temporary file of an uncommitted output (idempotent).

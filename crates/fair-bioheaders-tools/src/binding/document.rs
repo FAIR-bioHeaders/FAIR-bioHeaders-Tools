@@ -391,6 +391,11 @@ pub fn write_for_nul(doc: &impl Walk, style: KeyStyle) -> Result<Vec<u8>, Failur
     write_counted(doc, form, count_in(doc, form), 1)
 }
 
+/// [`write()`], as a file's text ([`file_text`]).
+pub fn write_file(doc: &impl Walk) -> Result<Vec<u8>, Failure> {
+    write_counted(doc, FILE, count_in(doc, FILE), 0)
+}
+
 /// [`write_for_nul`], as a file's text ([`file_text`]).
 pub fn write_file_for_nul(doc: &impl Walk) -> Result<Vec<u8>, Failure> {
     write_counted(doc, FILE, count_in(doc, FILE), 1)
