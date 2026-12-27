@@ -76,11 +76,17 @@ fn out_of_memory(bytes: usize, line: Option<u64>) -> LoadError {
     crate::combine::room::growth_failed(bytes);
     fail(
         Code::YamlSyntax,
-        format!("memory ran out reading a flow collection ({bytes} bytes)"),
+        match bytes {
+            0 => "memory ran out earlier in this call".to_owned(),
+            _ => format!("memory ran out reading a flow collection ({bytes} bytes)"),
+        },
         line,
     )
 }
 
+/// The chars of a flow collection from which its check's tables matter
+/// beside the room reserved for the read.
+const LONG_FLOW: usize = 4 << 10;
 /// A successfully loaded document.
 #[derive(Debug, Clone)]
 pub struct Loaded {
@@ -338,6 +344,23 @@ pub fn py_repr_len(text: &str) -> usize {
                 _ => 10,
             },
             c => c.len_utf8(),
+        })
+    })
+}
+
+/// The bytes escaping adds to `text` in a message that quotes it, as
+/// [`py_repr_len`] counts them (every quote mark counted), without recording
+/// the use of the printability table: for a room, not for a text.
+pub(crate) fn escapes_len(text: &str) -> usize {
+    text.chars().fold(0usize, |n, c| {
+        n.saturating_add(match c {
+            '\\' | '\n' | '\r' | '\t' | '\'' | '"' => 1,
+            c if table_printable(c) => 0,
+            c => match c as u32 {
+                0..=0xff => 4 - c.len_utf8(),
+                0x100..=0xffff => 6 - c.len_utf8(),
+                _ => 10 - c.len_utf8(),
+            },
         })
     })
 }
@@ -602,6 +625,18 @@ pub fn load(text: &str, limits: YamlLimits) -> Result<Loaded, LoadError> {
     let mut nodes: u64 = 0;
     let mut documents = 0u32;
     let mut scan = PyScan::new(text);
+    // The parser's queue is held while the document is built, so in one room
+    // with it. A check of this call that did not fit before is its failure.
+    let mut needed = 0;
+    if !crate::combine::room::schema_fits(|| match crate::yaml_queue::room(text) {
+        0 => None,
+        queue => {
+            needed = queue.saturating_add(crate::combine::text_room(text, limits.nodes));
+            Some(needed)
+        }
+    }) {
+        return Err(out_of_memory(needed, None));
+    }
     let parser = Parser::new_from_str(text);
     for item in parser {
         let (event, span) = match item {
@@ -887,6 +922,11 @@ fn step(
                         return Err(fail(Code::YamlSyntax, FLOW_MESSAGE, line));
                     }
                     Ok(read) => {
+                        // The tables of a long one may have taken what was
+                        // reserved for the rest of the read.
+                        if read.end.saturating_sub(at) >= LONG_FLOW {
+                            scan.reserve_rest(limits.nodes, line)?;
+                        }
                         // After an anchor, alias or tag this load refuses,
                         // nothing more is read.
                         scan.flow_until = if read.stopped { usize::MAX } else { read.end };
@@ -1079,6 +1119,8 @@ struct PyScan<'a> {
     /// nothing more (not even the char table its tab check would need, the
     /// table that may be what could not grow; Tools#336).
     out_of_memory: bool,
+    /// The room for building the document, once counted.
+    rest: Option<usize>,
 }
 
 impl<'a> PyScan<'a> {
@@ -1123,6 +1165,7 @@ impl<'a> PyScan<'a> {
             chars: None,
             regions: Vec::new(),
             out_of_memory: false,
+            rest: None,
         }
     }
 
@@ -1162,6 +1205,20 @@ impl<'a> PyScan<'a> {
             self.chars = Some(self.text.chars().collect());
         }
         self.chars.as_deref().expect("just built")
+    }
+
+    /// With the call's room armed, reserve again what building the document
+    /// takes ([`crate::combine::text_room`], counted once).
+    fn reserve_rest(&mut self, nodes: u64, line: Option<u64>) -> Result<(), LoadError> {
+        let text = self.text;
+        let rest = &mut self.rest;
+        if crate::combine::room::schema_fits(|| {
+            Some(*rest.get_or_insert_with(|| crate::combine::text_room(text, nodes)))
+        }) {
+            return Ok(());
+        }
+        self.out_of_memory = true;
+        Err(out_of_memory(self.rest.unwrap_or(0), line))
     }
 
     /// Build [`PyScan::chars`] (4 bytes a char of the whole text) if it is

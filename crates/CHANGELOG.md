@@ -7,6 +7,28 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **The Wasm module writes its reports, header reports and its combine,
+  convert and strip results with the shared binding layer** (specs/021
+  PR-10). The documents are the same bytes. Each of these calls now
+  reserves room for its answer and its errors before it starts. The message
+  for a document that does not fit in memory changed.
+- **The Wasm module's GFF3 header report returns `FH_E_RANGE` when memory
+  runs out.** It reserved no room and could trap. It now reserves what
+  verify does, so a module with little memory left can refuse a report that
+  it gave before (a header of 1,200 genome links takes about 12 MB).
+- **Two traps with memory nearly full are fixed in the Wasm module:** a
+  record refused for a long text whose message escapes it (50,000 DEL
+  characters in `version`), in combine and convert; and YAML whose tokens the
+  parser queues before its first event, such as a one-line list of 40,000
+  items where a key could start, in every call that reads YAML in reserved
+  room. Both are now `FH_E_RANGE`. The parser's queue is counted first
+  (`yaml_queue`), and such a text now needs that room free.
+- The memory estimate for a record counts the zeros of a number such as
+  `9e999` exactly, where it could count none (specs/021 F14; no input reached
+  it, as such a number is refused first), none for a fraction whose own digits
+  fill it (`0.777`), and all digits of a long number, where a long integer
+  was charged 32 bytes. Combine, convert, verify, validate, migrate, FHGM and
+  the header report use it.
 - **The Wasm module reads its engine options with the engine's own reader**
   (specs/021 PR-09). A key given twice, which 0.10.0 accepted and kept the
   last of, is now `FH_E_INVALID_ARGUMENT`, as every other options document

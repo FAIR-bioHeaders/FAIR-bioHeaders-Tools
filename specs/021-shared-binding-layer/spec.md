@@ -510,8 +510,8 @@ filed.
   calls: the options reader refuses `9e999`, `8e999` and `9.99e997` as not finite, and `9e-1000`
   was already counted correctly. Its oracle case moves to PR-10, next to F14: once combine's
   room counts zeros with `canonical_zeros` (FR-018), a combine of the edge numbers passes with 0
-  violations, and PR-10 records that the case reports a violation when the round-5 rule is
-  reverted locally (`canonical_zeros` back to the digit estimate from the mantissa's bits).
+  violations. (PR-10 found that combine cannot show it either: such numbers are over binary64 and
+  are refused (R13) before the count. The engine's unit test of FR-018 is its guard; research R-16.)
 - **SC-004**: The parity corpus (44,607 cases on `main` after P12, plus any added) is Wasm == native
   for 100% of cases.
 - **SC-005**: Hand-written room estimates in the bindings fall to zero: no binding computes room

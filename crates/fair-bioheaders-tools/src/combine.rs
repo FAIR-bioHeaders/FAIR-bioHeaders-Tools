@@ -431,6 +431,12 @@ pub(crate) mod room {
     pub(crate) const PER_CHECK_NODE: usize = 1 << 10;
     /// Per byte of the record's text while it is checked.
     pub(crate) const PER_CHECK_TEXT_BYTE: usize = 2;
+    /// Per byte that quoting the record's text adds to it (`\x7f` is three
+    /// more than the byte it stands for), while it is checked: a message
+    /// that grows by doubling, its copies, and the other messages that quote
+    /// the same text (a `taxon.uri` fails two rules, a checksum three). A
+    /// refused `version` of 50,000 DEL trapped (review of PR-10).
+    pub(crate) const PER_ESCAPED_BYTE: usize = 12;
 
     use std::cell::Cell;
 
@@ -592,6 +598,25 @@ pub(crate) fn check_room(record: &Value) -> usize {
     room::FIXED
         .saturating_add(nodes.saturating_mul(room::PER_CHECK_NODE))
         .saturating_add(text.saturating_mul(room::PER_CHECK_TEXT_BYTE))
+        .saturating_add(escaped_room(record))
+}
+
+/// The room for what a message that quotes `record`'s texts escapes: each
+/// byte a `repr` adds to a text ([`room::PER_ESCAPED_BYTE`]). Nothing for
+/// a text that is quoted as it is, whose own bytes the caller charges.
+pub(crate) fn escaped_room(record: &Value) -> usize {
+    fn added(value: &Value) -> usize {
+        let of = |items: &mut dyn Iterator<Item = usize>| items.fold(0, usize::saturating_add);
+        match value {
+            Value::String(s) => crate::yaml::escapes_len(s),
+            Value::Array(items) => of(&mut items.iter().map(added)),
+            Value::Object(entries) => of(&mut entries
+                .iter()
+                .map(|(key, v)| crate::yaml::escapes_len(key).saturating_add(added(v)))),
+            Value::Number(_) | Value::Null | Value::Bool(_) => 0,
+        }
+    }
+    added(record).saturating_mul(room::PER_ESCAPED_BYTE)
 }
 
 /// The room for checking a record against its schema when it fails it
@@ -613,7 +638,8 @@ pub(crate) fn record_size(record: &Value) -> (usize, usize) {
         match value {
             Value::String(s) => *text = text.saturating_add(s.len()),
             Value::Number(n) => {
-                *text = text.saturating_add(n.expanded_digits().saturating_add(32));
+                // The mantissa too: nothing else charges its digits.
+                *text = text.saturating_add(n.text_bytes_bound().saturating_add(32));
             }
             Value::Array(items) => items.iter().for_each(|v| count(v, nodes, text)),
             Value::Object(entries) => {
@@ -632,8 +658,9 @@ pub(crate) fn record_size(record: &Value) -> (usize, usize) {
 }
 
 /// The number of YAML nodes in `value` (each scalar, sequence and mapping,
-/// and each mapping key), and the digits its numbers' exponents expand to
-/// ([`room::PER_EXPONENT_DIGIT`]).
+/// and each mapping key), and the zeros its numbers' exponents expand to
+/// ([`room::PER_EXPONENT_DIGIT`]; the callers charge the mantissas with the
+/// header's or the metadata's bytes).
 fn count_nodes(value: &Value) -> (usize, usize) {
     let mut count = 0usize;
     let mut expansion = 0usize;
@@ -641,7 +668,7 @@ fn count_nodes(value: &Value) -> (usize, usize) {
     while let Some(v) = stack.pop() {
         count += 1;
         match v {
-            Value::Number(n) => expansion = expansion.saturating_add(n.expanded_digits()),
+            Value::Number(n) => expansion = expansion.saturating_add(n.canonical_zeros()),
             Value::Array(items) => stack.extend(items.iter()),
             Value::Object(entries) => {
                 count += entries.len();
@@ -668,6 +695,23 @@ fn text_estimate(text: &[u8], limit: usize) -> (usize, usize) {
     let mut count = NodeCount::default();
     count.feed(text);
     (count.estimate(limit), count.expansion(limit))
+}
+
+/// The room for reading metadata `text` whole, and holding its record.
+fn metadata_text_room(text: &[u8], node_limit: usize) -> usize {
+    let (nodes, expansion) = text_estimate(text, node_limit);
+    room::FIXED
+        .saturating_add(text.len().saturating_mul(room::PER_METADATA_BYTE))
+        .saturating_add(nodes.saturating_mul(room::PER_NODE))
+        .saturating_add(expansion.saturating_mul(room::PER_EXPONENT_DIGIT))
+}
+
+/// [`metadata_text_room`] for the YAML reader.
+pub(crate) fn text_room(text: &str, node_limit: u64) -> usize {
+    metadata_text_room(
+        text.as_bytes(),
+        usize::try_from(node_limit).unwrap_or(usize::MAX),
+    )
 }
 
 /// [`text_estimate`] over text that arrives in pieces (an inflating pass),
@@ -1400,11 +1444,7 @@ impl Engine {
     /// [`Engine::held_header_room`] for a metadata file a bounded verify
     /// read holds whole (decoded, at most `metadata_bytes`).
     pub(crate) fn held_metadata_room(&self, text: &[u8]) -> usize {
-        let (nodes, expansion) = text_estimate(text, self.size_limit(LimitKind::YamlNodes));
-        room::FIXED
-            .saturating_add(text.len().saturating_mul(room::PER_METADATA_BYTE))
-            .saturating_add(nodes.saturating_mul(room::PER_NODE))
-            .saturating_add(expansion.saturating_mul(room::PER_EXPONENT_DIGIT))
+        metadata_text_room(text, self.size_limit(LimitKind::YamlNodes))
     }
 
     /// The room beside the output buffer (see [`room`]): the header (at most
@@ -3675,11 +3715,33 @@ mod tests {
             )
             .unwrap();
         let (_, expansion) = count_nodes(&record);
-        // `1.5e300` is held as 15e299; past the cutoff nothing.
-        assert!(
-            (299 + 12 + 7..=300 + 12 + 7).contains(&expansion),
-            "{expansion}"
-        );
+        // `1.5e300` is held as 15e299, `2E-12` has 11 zeros after its
+        // point; past the cutoff nothing.
+        assert_eq!(expansion, 299 + 11 + 7);
+        // F14 (spec 021): a number written out at exactly 1,000 digits.
+        let edge = |text: &str| Value::Number(crate::value::Number::parse_json(text).unwrap());
+        for (text, zeros) in [
+            ("9e999", 999),
+            ("8e999", 999),
+            ("-9.9e998", 997),
+            ("9e998", 998),
+            ("-8e999", 999),
+            ("9.99e997", 995),
+            ("9e-1000", 999),
+            ("-9e-999", 998),
+        ] {
+            assert_eq!(count_nodes(&edge(text)), (1, zeros), "{text}");
+        }
+        // A record's text holds each number as it is written out, a long
+        // mantissa included.
+        let digits = "7".repeat(900);
+        for text in ["9e999", "1e-1000", "7", &digits, &format!("0.{digits}")] {
+            let value = edge(text);
+            let Value::Number(n) = &value else {
+                unreachable!()
+            };
+            assert!(record_size(&value).1 >= n.json_text().len(), "{text}");
+        }
         // Re-review of #308 (N-2): the cutoff allows for normalization,
         // which moves the exponent by up to the mantissa's digits:
         // `10000e-1004` is held as 1e-1000 and expanded, so it is charged;
@@ -3703,11 +3765,20 @@ mod tests {
             "1e999",
             "1.5e300",
             "-25.00e-1001",
+            // Where the old count of a mantissa's digits was one too many.
+            "9e999",
+            "8e999",
+            "-9.9e998",
+            "9e998",
+            "-8e999",
+            "9.99e997",
+            "9e-1000",
+            "-9e-999",
         ] {
             let text = format!("[{number}]");
             let held = crate::value::Number::parse_json(number)
                 .unwrap()
-                .expanded_digits();
+                .canonical_zeros();
             let charged = text_estimate(text.as_bytes(), 1000).1;
             assert!(charged >= held, "{number}: {charged} < {held}");
         }

@@ -2230,12 +2230,15 @@ class FhCoreTest {
             for (long[] h : held) {
                 core.call("fh_free", h[0], h[1]);
             }
-            if (c != null) {
-                assertEquals(5, assertThrows(FhException.class, cs::finish).code(), what);
-                c.close();
+            // With nothing free the call is refused before it began, so its stream is untouched:
+            // the same call goes on once memory is free.
+            assertTrue(e.getMessage().contains("before the call began"), e.getMessage());
+            if (cs != null) {
+                cs.write(next);
+                cs.close();
             } else {
-                assertEquals(5, assertThrows(FhException.class, ss::finish).code(), what);
-                st.close();
+                ss.feed(next);
+                ss.close();
             }
             assertEquals("valid", readJson(engine.verify(file)).get("outcome").asText(), what);
         }
@@ -2528,8 +2531,10 @@ class FhCoreTest {
                     assertTrue(m.contains("memory ran out") || m.contains("cannot allocate") || m.contains("does not fit"),
                             m);
                     if (!m.contains("cannot allocate")) {
-                        ranOut.add(phase[0] + phase[1]);
-                        if (s != null) {
+                        // A call refused before it began left its stream as it was.
+                        boolean refused = m.contains("before the call began");
+                        ranOut.add(phase[0] + (refused ? " (refused)" : phase[1]));
+                        if (s != null && !refused) {
                             FhCombineStream t = s;
                             assertEquals(5, assertThrows(FhException.class, t::finish).code(), where);
                         }

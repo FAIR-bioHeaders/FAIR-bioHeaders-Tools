@@ -132,6 +132,136 @@ fn documents_are_counted_and_written_as_serde_json_writes_them() {
     }
 }
 
+/// T036: the report family's documents, written, counted and as a tree.
+#[test]
+fn report_family_documents() {
+    use super::results::{HeaderReportDocument, ReportDocument, StripDocument, WrittenDocument};
+    use crate::header_report::{Check, GenomeMatch, HeaderReport, HeaderReportError};
+    use serde_json::json;
+    fn same(what: &str, doc: &impl Walk) -> Json {
+        let value = tree(doc);
+        assert_eq!(text(doc, KeyStyle::Snake), value.to_string(), "{what}");
+        text(doc, KeyStyle::Camel);
+        value
+    }
+    let engine = engine();
+    let input = example();
+    let report = engine
+        .verify_bytes(Operation::Verify, Container::Fasta, &input)
+        .unwrap();
+    let valid = same("valid", &ReportDocument(&report));
+    assert_eq!(valid["outcome"], "valid");
+    assert_eq!(
+        valid["metadata"],
+        report.metadata.as_ref().unwrap().to_json()
+    );
+    assert_eq!(valid["checksum"]["matches"], true);
+    let limits = &report.provenance.limits_applied;
+    let (name, limit, raised) = &limits[0];
+    let applied = &valid["provenance"]["limits_applied"];
+    assert_eq!(applied[name], json!({"value": limit, "raised": raised}));
+    assert_eq!(applied.as_object().unwrap().len(), limits.len());
+    // A limit's name keeps its form where the document's keys do not.
+    let camel = text(&ReportDocument(&report), KeyStyle::Camel);
+    assert!(camel.contains("\"limitsApplied\":{") && camel.contains("\"header_bytes\":{"));
+
+    let bad = engine
+        .verify_bytes(Operation::Verify, Container::Fasta, b";~a: [\n>s\nA\n")
+        .unwrap();
+    let rejected = same("rejected", &ReportDocument(&bad));
+    assert_eq!(rejected["metadata"], Json::Null);
+    let d = &bad.diagnostics[0];
+    let why = rejected["diagnostics"][0].clone();
+    assert_eq!(why["message"], d.message);
+
+    let doc = WrittenDocument::Written {
+        header_type: "FHR",
+        checksum: None,
+        output_bytes: 7,
+        warnings: std::slice::from_ref(d),
+    };
+    let written = json!({"status": "written", "header_type": "FHR", "checksum": null,
+        "output_bytes": 7, "warnings": [why], "diagnostic": null});
+    assert_eq!(same("written", &doc).to_string(), written.to_string());
+    let written = json!({"status": "rejected", "header_type": null, "checksum": null,
+        "output_bytes": 0, "warnings": [], "diagnostic": why});
+    let doc = WrittenDocument::Rejected(d);
+    assert_eq!(same("not written", &doc).to_string(), written.to_string());
+
+    let (_, summary) = engine.strip_bytes(Container::Fasta, &input).unwrap();
+    let stripped = json!({"status": "stripped", "header_lines": summary.header_lines,
+        "header_bytes": summary.header_bytes, "payload_bytes": summary.payload_bytes,
+        "written_bytes": summary.payload_bytes, "diagnostic": null});
+    let doc = StripDocument::Stripped(&summary);
+    assert_eq!(same("stripped", &doc).to_string(), stripped.to_string());
+    let stripped = json!({"status": "rejected", "header_lines": null, "header_bytes": null,
+        "payload_bytes": null, "written_bytes": 5, "diagnostic": why});
+    let doc = StripDocument::Rejected {
+        diagnostic: d,
+        written_bytes: 5,
+    };
+    assert_eq!(same("not stripped", &doc).to_string(), stripped.to_string());
+
+    let read = engine.gff3_header_report("a.gff3", b"##gff-version 3\n", None);
+    let headers = same("header report", &HeaderReportDocument::new(&read).unwrap());
+    assert_eq!(headers["status"], "report");
+    assert_eq!(headers["report"]["present"], false);
+    // Every key, in order, against a document written out here.
+    let check = |ok, message: &str| Check {
+        ok,
+        message: message.into(),
+    };
+    let full = Ok(HeaderReport {
+        present: true,
+        header_type: Some("FHGFF3".into()),
+        placement: check(Some(true), "p"),
+        yaml: check(Some(false), "y"),
+        checksum: check(None, "c"),
+        schema: check(Some(true), "s"),
+        genome_link: check(Some(true), "l"),
+        genome_match: Some(GenomeMatch::Matched),
+        genome_detail: "d".into(),
+        warnings: vec!["w".into()],
+        inexact: vec!["yaml", "schema"],
+        reference_raises: Some(("TypeError".into(), "m".into())),
+    });
+    let expected = json!({"status": "report", "report": {
+        "present": true, "header_type": "FHGFF3",
+        "placement": {"ok": true, "message": "p"}, "yaml": {"ok": false, "message": "y"},
+        "checksum": {"ok": null, "message": "c"}, "schema": {"ok": true, "message": "s"},
+        "genome_link": {"ok": true, "message": "l"}, "genome_match": GenomeMatch::Matched.as_str(),
+        "genome_detail": "d", "warnings": ["w"]},
+        "inexact": ["yaml", "schema"], "reference_raises": {"type": "TypeError", "message": "m"},
+        "raised": null, "diagnostic": null});
+    let found = same("full", &HeaderReportDocument::new(&full).unwrap());
+    assert_eq!(found.to_string(), expected.to_string());
+    let failed = Err(HeaderReportError::Engine(EngineError::Cancelled));
+    assert_eq!(
+        HeaderReportDocument::new(&failed).unwrap_err(),
+        &EngineError::Cancelled
+    );
+    let raised = Err(HeaderReportError::Raised {
+        python_type: "ValueError".into(),
+        message: "a \"b\"".into(),
+        message_exact: false,
+    });
+    let limit = Err(HeaderReportError::Limit(Box::new(d.clone())));
+    for (result, status, raised, diagnostic) in [
+        (
+            raised,
+            "raised",
+            json!({"type": "ValueError", "message": "a \"b\"", "exact": false}),
+            Json::Null,
+        ),
+        (limit, "limit", Json::Null, why),
+    ] {
+        let expected = json!({"status": status, "report": null, "inexact": [],
+            "reference_raises": null, "raised": raised, "diagnostic": diagnostic});
+        let found = same(status, &HeaderReportDocument::new(&result).unwrap());
+        assert_eq!(found.to_string(), expected.to_string());
+    }
+}
+
 /// `value` with every key in `camelCase`, by the C ABI's rule.
 fn recased(value: &Json) -> Json {
     match value {
@@ -557,8 +687,9 @@ fn engine_options() {
             Ok(())
         });
         assert_eq!(asked.len(), steps);
-        let engine = asked.last().is_some_and(|&b| b >= ENGINE_FIXED);
-        assert_eq!(engine, read.is_ok(), "{asked:?}");
+        // Only accepted options ask for it, once and last.
+        let engine = asked.iter().position(|&b| b >= ENGINE_FIXED);
+        assert_eq!(engine, read.is_ok().then(|| steps - 1), "{asked:?}");
     }
     let long = format!(r#"{{"profile":"{}"}}"#, "x".repeat((1 << 20) + 1));
     for (json, message) in [

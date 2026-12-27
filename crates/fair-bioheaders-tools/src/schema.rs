@@ -328,6 +328,7 @@ impl Schemas {
             fails.then(|| {
                 let (nodes, text) = checked_size(schema, record);
                 crate::combine::schema_room(nodes, text)
+                    .saturating_add(crate::combine::escaped_room(record))
             })
         }) {
             return Vec::new();
@@ -1338,6 +1339,13 @@ impl Schemas {
                 .then(a.emitted.cmp(&b.emitted))
         });
         Some(found.into_iter().map(|r| r.error).collect())
+    }
+
+    /// Whether `record` is valid against `file` (false when not bundled).
+    pub(crate) fn accepts(&self, file: &str, record: &Value) -> bool {
+        self.compiled
+            .get(file)
+            .is_some_and(|(validator, _)| validator.is_valid(&record.to_json()))
     }
 
     /// The compiled validator and document of the bundled schema `file`.

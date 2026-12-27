@@ -66,6 +66,8 @@ pub mod value;
 pub mod vitalstats;
 pub mod yaml;
 mod yaml_flow;
+#[doc(hidden)]
+pub mod yaml_queue;
 
 pub use combine::{CombineError, CombinePhase, CombineStream, CombineSummary, Combined};
 pub use convert::{ConvertStream, Converted};
@@ -78,6 +80,8 @@ pub use fhgm::{
     ChecksumVerdict as FhgmChecksumVerdict, FhgmContract, FhgmError, FhgmOptions, FhgmReport,
     FhgmTryError, Verdict as FhgmVerdict, fhgm_bundle_json,
 };
+#[doc(hidden)]
+pub use header_report::HeaderReportTryError;
 pub use header_report::{
     Check, GenomeInput, GenomeMatch, GenomeReferenceResult, GenomeSource, HeaderReport,
     HeaderReportError, ReferenceParent,

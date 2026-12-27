@@ -20,7 +20,11 @@ use fair_bioheaders_tools::ConvertStream as EngineConvertStream;
 use fair_bioheaders_tools::VitalStatsStream as EngineVitalStatsStream;
 use fair_bioheaders_tools::binding as layer;
 use fair_bioheaders_tools::binding::document::{
-    ErrorDocument, KeyStyle, MigrationDocument, Sink, Walk, write_in_room,
+    ErrorDocument, KeyStyle, MigrationDocument, Sink, Walk, tree, write_in_room,
+};
+use fair_bioheaders_tools::binding::results::{
+    DiagnosticDocument, HeaderReportDocument, ProvenanceDocument, ReportDocument, StripDocument,
+    WrittenDocument,
 };
 use fair_bioheaders_tools::binding::room::RoomPlan;
 use fair_bioheaders_tools::fhgm::{Pointer, RuleEvidence, SnapshotEvidence};
@@ -28,15 +32,14 @@ use fair_bioheaders_tools::header_report::container_for_name as name_container;
 use fair_bioheaders_tools::migrate::MigrateStream as EngineMigrateStream;
 use fair_bioheaders_tools::migrate::{MigrateError, MigratePhase, MigrateStatus, Migration};
 use fair_bioheaders_tools::{
-    ChecksumResult, Claim, ClaimVerdict, CombineError, Combined, Container, Converted, Diagnostic,
-    Engine, EngineError, GenomeInput, HeaderReport, HeaderReportError, LayerResult, Location,
-    NotCheckedReason, Operation, ParentDisposition, ParentInput, ParentLinkError,
-    ParentLinkOptions, ParentLinkReport, ParentRow, Progress, Provenance, ReferenceParent, Report,
-    Selection, SeqCol, SeqColDigester, SeqColError, SeqColLevel1, StripBytesError, StripError,
-    StripSummary, Stripper, Value, Verifier, VerifyError, VitalStats, VitalStatsError,
+    Claim, ClaimVerdict, CombineError, Combined, Container, Converted, Diagnostic, Engine,
+    EngineError, GenomeInput, HeaderReportTryError, NotCheckedReason, Operation, ParentDisposition,
+    ParentInput, ParentLinkError, ParentLinkOptions, ParentLinkReport, ParentRow, Progress,
+    ReferenceParent, Report, SeqCol, SeqColDigester, SeqColError, SeqColLevel1, StripBytesError,
+    StripError, StripSummary, Stripper, Value, Verifier, VerifyError, VitalStats, VitalStatsError,
 };
 use fair_bioheaders_tools::{FhgmContract, FhgmError, FhgmOptions, FhgmReport, FhgmTryError};
-use serde_json::{Map, Value as Json, json};
+use serde_json::{Value as Json, json};
 
 /// Version of this Wasm interface, `major.minor`. It is separate from the C
 /// ABI's version: the module's exports are not the C ABI's symbols.
@@ -275,8 +278,6 @@ pub fn container_for_name(name: &str) -> i32 {
 /// under the default limits, in room reserved first (Wasm only), as is the
 /// engine: memory that runs out is `FH_E_RANGE`.
 pub fn engine_new(options: &[u8]) -> Result<Engine, Failure> {
-    // Room for the small blocks of an error before the options are read.
-    room(&RoomPlan::call("read the engine options")).map_err(plain)?;
     let builder = layer::options::engine(options, &mut room).map_err(plain)?;
     Ok(builder.build()?)
 }
@@ -300,65 +301,14 @@ pub fn info(engine: &Engine) -> String {
             "draft_lanes": caps.draft_lanes,
             "rules": caps.rules,
         },
-        "provenance": provenance(engine.provenance()),
+        "provenance": tree(&ProvenanceDocument(engine.provenance())),
     })
     .to_string()
 }
 
-fn provenance(p: &Provenance) -> Json {
-    let Provenance {
-        engine_version,
-        abi_version,
-        bundle_id,
-        bundle_manifest_sha256,
-        spec_commit,
-        profile_id,
-        profile_sha256,
-        limits_applied,
-    } = p;
-    let mut limits = Map::new();
-    for (kind, value, raised) in limits_applied {
-        limits.insert(kind.clone(), json!({"value": value, "raised": raised}));
-    }
-    json!({
-        "engine_version": engine_version,
-        "abi_version": abi_version,
-        "bundle_id": bundle_id,
-        "bundle_manifest_sha256": bundle_manifest_sha256,
-        "spec_commit": spec_commit,
-        "profile_id": profile_id,
-        "profile_sha256": profile_sha256,
-        "limits_applied": limits,
-    })
-}
-
 /// A diagnostic, with the C ABI's fields (`FH_DIAG_*`).
 pub fn diagnostic(d: &Diagnostic) -> Json {
-    let Diagnostic {
-        severity,
-        code,
-        rule,
-        layer,
-        message,
-        location,
-    } = d;
-    let Location {
-        header_line,
-        byte_offset,
-        byte_len,
-        json_pointer,
-    } = location;
-    json!({
-        "severity": severity.as_str(),
-        "code": code,
-        "rule": rule,
-        "layer": layer.as_str(),
-        "message": message,
-        "header_line": header_line,
-        "byte_offset": byte_offset,
-        "byte_len": byte_len,
-        "json_pointer": json_pointer,
-    })
+    tree(&DiagnosticDocument(d))
 }
 
 /// Metadata as JSON with exact numbers: an integer as its digits, a decimal
@@ -370,20 +320,20 @@ pub fn metadata(v: &Value) -> Json {
 
 /// A report (`fh_result`), every field.
 pub fn report(r: &Report) -> String {
-    report_json(r).to_string()
+    layer::document::text(&ReportDocument(r))
 }
 
-/// [`report`] in bounded memory (interface 0.10): room for its JSON tree
-/// reserved and released first (Wasm only), then the document counted and
-/// written into one buffer of exactly its size, reserved fallibly, so a
-/// report that does not fit is `FH_E_RANGE`, never a trap. The bytes are
-/// [`report`]'s.
+/// `doc` written in bounded memory: counted, then written into one buffer of
+/// exactly its size, in room reserved first (Wasm only). One that does not
+/// fit is `FH_E_RANGE`, never a trap.
+fn document(doc: &impl Walk, what: &'static str) -> Result<String, Failure> {
+    let written = write_in_room(doc, KeyStyle::Snake, what, &mut room).map_err(plain)?;
+    Ok(String::from_utf8(written).expect("JSON is UTF-8"))
+}
+
+/// [`report`] in bounded memory (interface 0.10; [`document`]).
 pub fn report_document(r: &Report) -> Result<String, Failure> {
-    reserve_room(
-        DOCUMENT_FIXED.saturating_add(report_tree(r)),
-        "write the report",
-    )?;
-    exact_document(&report_json(r))
+    document(&ReportDocument(r), "write the report")
 }
 
 /// A bounded read's failure: running out of memory is the host's condition
@@ -395,74 +345,9 @@ fn verify_failure(error: VerifyError) -> Failure {
     }
 }
 
+/// A report as a tree, for the parent-link document's pieces (until PR-11).
 fn report_json(r: &Report) -> Json {
-    let Report {
-        outcome,
-        layers,
-        diagnostics,
-        selection,
-        checksum,
-        metadata: meta,
-        provenance: prov,
-        container,
-    } = r;
-    let layers: Vec<Json> = layers
-        .iter()
-        .map(|l| {
-            let LayerResult {
-                layer,
-                status,
-                not_run_reason,
-            } = l;
-            json!({
-                "layer": layer.as_str(),
-                "status": status.as_str(),
-                "not_run_reason": not_run_reason.as_ref().map(ToString::to_string),
-            })
-        })
-        .collect();
-    let selection = selection.as_ref().map(|s| {
-        let Selection {
-            header_type,
-            release,
-            schema_file,
-            schema_sha256,
-            rule,
-            draft,
-        } = s;
-        json!({
-            "header_type": header_type,
-            "release": release,
-            "schema_file": schema_file,
-            "schema_sha256": schema_sha256,
-            "rule": rule,
-            "draft": draft,
-        })
-    });
-    let checksum = checksum.as_ref().map(|c| {
-        let ChecksumResult {
-            stated,
-            computed,
-            matches,
-            covered_bytes,
-        } = c;
-        json!({
-            "stated": stated,
-            "computed": computed,
-            "matches": matches,
-            "covered_bytes": covered_bytes,
-        })
-    });
-    json!({
-        "outcome": outcome.as_str(),
-        "container": container.as_str(),
-        "layers": layers,
-        "diagnostics": diagnostics.iter().map(diagnostic).collect::<Vec<_>>(),
-        "selection": selection,
-        "checksum": checksum,
-        "metadata": meta.as_ref().map(metadata),
-        "provenance": provenance(prov),
-    })
+    tree(&ReportDocument(r))
 }
 
 /// `fh_verify_bytes`: validate (`FH_OP_VALIDATE`) or verify
@@ -483,12 +368,26 @@ pub fn stream_new(engine: &Engine, op: i32, c: i32) -> Result<Verifier, Failure>
     Ok(engine.stream(operation(op)?, container(c)?).bounded())
 }
 
-fn progress_of(progress: Progress) -> String {
-    let progress = match progress {
+/// `{"progress": ...}`, in room reserved for it and for its result: what the
+/// call read may have used the room it began in.
+fn progress_json(progress: &str) -> Result<String, Failure> {
+    room(&RoomPlan::call(ANSWER)).map_err(plain)?;
+    Ok(json!({ "progress": progress }).to_string())
+}
+
+/// [`progress_json`] with the bytes of the chunk the call consumed.
+fn consumed_json(progress: &str, consumed: usize) -> Result<String, Failure> {
+    room(&RoomPlan::call(ANSWER)).map_err(plain)?;
+    Ok(json!({ "progress": progress, "consumed": consumed }).to_string())
+}
+
+const ANSWER: &str = "answer the call";
+
+fn progress_of(progress: Progress) -> Result<String, Failure> {
+    progress_json(match progress {
         Progress::NeedMore => "need-more",
         Progress::Complete => "complete",
-    };
-    json!({ "progress": progress }).to_string()
+    })
 }
 
 /// `fh_stream_feed`: `{"progress": "need-more" | "complete"}`. After
@@ -496,7 +395,7 @@ fn progress_of(progress: Progress) -> String {
 /// decided); a verify stream reads to the end for the checksum. Memory that
 /// runs out is `FH_E_RANGE` (the stream is then finished).
 pub fn stream_feed(stream: &mut Verifier, chunk: &[u8]) -> Result<String, Failure> {
-    Ok(progress_of(stream.try_feed(chunk).map_err(verify_failure)?))
+    progress_of(stream.try_feed(chunk).map_err(verify_failure)?)
 }
 
 /// `fh_stream_finish`: the report.
@@ -549,68 +448,14 @@ pub fn header_report(
             })
         }
     };
-    let result = engine.gff3_header_report(label, data, genome);
-    let mut out = json!({
-        "status": "report",
-        "report": null,
-        "inexact": [],
-        "reference_raises": null,
-        "raised": null,
-        "diagnostic": null,
-    });
-    match result {
-        Ok(r) => {
-            let HeaderReport {
-                present,
-                header_type,
-                placement,
-                yaml,
-                checksum,
-                schema,
-                genome_link,
-                genome_match,
-                genome_detail,
-                warnings,
-                inexact,
-                reference_raises,
-            } = r;
-            let check = |c: &fair_bioheaders_tools::Check| {
-                let fair_bioheaders_tools::Check { ok, message } = c;
-                json!({"ok": ok, "message": message})
-            };
-            out["report"] = json!({
-                "present": present,
-                "header_type": header_type,
-                "placement": check(&placement),
-                "yaml": check(&yaml),
-                "checksum": check(&checksum),
-                "schema": check(&schema),
-                "genome_link": check(&genome_link),
-                "genome_match": genome_match.map(|m| m.as_str()),
-                "genome_detail": genome_detail,
-                "warnings": warnings,
-            });
-            out["inexact"] = json!(inexact);
-            if let Some((kind, message)) = reference_raises {
-                out["reference_raises"] = json!({"type": kind, "message": message});
-            }
-        }
-        Err(HeaderReportError::Raised {
-            python_type,
-            message,
-            message_exact,
-        }) => {
-            out["status"] = json!("raised");
-            out["raised"] =
-                json!({"type": python_type, "message": message, "exact": message_exact});
-        }
-        Err(HeaderReportError::Limit(d)) => {
-            out["status"] = json!("limit");
-            out["diagnostic"] = diagnostic(&d);
-        }
-        Err(HeaderReportError::Engine(e)) => return Err(e.into()),
-    }
-    Ok(out.to_string())
+    let result = match engine.try_gff3_header_report(label, data, genome) {
+        Ok(report) => Ok(report),
+        Err(HeaderReportTryError::Report(e)) => Err(e),
+        // Memory ran out: a condition of the host, with no document.
+        Err(e) => return Err(Failure::new(rc::RANGE, e.to_string())),
+    };
+    let report = HeaderReportDocument::new(&result).map_err(|e| Failure::from(e.clone()))?;
+    document(&report, "write the header report")
 }
 
 fn is_sequence(c: Container) -> bool {
@@ -622,35 +467,21 @@ fn is_sequence(c: Container) -> bool {
 
 /// The strip document of a successful strip: the PyO3 `strip_bytes` /
 /// `strip_stream` shape without the payload.
-fn stripped_json(summary: StripSummary) -> String {
-    let StripSummary {
-        header_lines,
-        header_bytes,
-        payload_bytes,
-    } = summary;
-    json!({
-        "status": "stripped",
-        "header_lines": header_lines,
-        "header_bytes": header_bytes,
-        "payload_bytes": payload_bytes,
-        "written_bytes": payload_bytes,
-        "diagnostic": null,
-    })
-    .to_string()
+fn stripped_json(summary: &StripSummary) -> Result<String, Failure> {
+    document(
+        &StripDocument::Stripped(summary),
+        "write the strip document",
+    )
 }
 
 /// The strip document of a rejection; `written_bytes` is the payload
 /// already handed to the caller (0 on the all-or-nothing path).
-fn rejected_json(d: &Diagnostic, written_bytes: u64) -> String {
-    json!({
-        "status": "rejected",
-        "header_lines": null,
-        "header_bytes": null,
-        "payload_bytes": null,
-        "written_bytes": written_bytes,
-        "diagnostic": diagnostic(d),
-    })
-    .to_string()
+fn rejected_json(diagnostic: &Diagnostic, written_bytes: u64) -> Result<String, Failure> {
+    let doc = StripDocument::Rejected {
+        diagnostic,
+        written_bytes,
+    };
+    document(&doc, "write the rejection")
 }
 
 /// `fh_engine_strip_bytes`: the header block removed, all-or-nothing. The
@@ -663,13 +494,13 @@ fn rejected_json(d: &Diagnostic, written_bytes: u64) -> String {
 /// T013g).
 pub fn strip_bytes(engine: &Engine, c: i32, data: &[u8]) -> Result<(String, Vec<u8>), Failure> {
     match engine.try_strip_bytes(container(c)?, data) {
-        Ok((payload, summary)) => Ok((stripped_json(summary), payload)),
+        Ok((payload, summary)) => Ok((stripped_json(&summary)?, payload)),
         // The atomic path returns nothing on a rejection, so no byte
         // reached the caller (PyO3 reports 0 the same way).
         Err(StripBytesError::Strip(StripError::Framing {
             diagnostic: d,
             written_bytes: _,
-        })) => Ok((rejected_json(&d, 0), Vec::new())),
+        })) => Ok((rejected_json(&d, 0)?, Vec::new())),
         Err(StripBytesError::Strip(StripError::Engine(e))) => Err(e.into()),
         Err(StripBytesError::OutOfMemory(m)) => Err(Failure::new(rc::RANGE, m)),
     }
@@ -741,22 +572,21 @@ pub fn strip_stream_feed(
     stream: &mut StripStream,
     chunk: &[u8],
 ) -> Result<(String, Vec<u8>), Failure> {
-    let progress = |p: &str, n: usize| json!({ "progress": p, "consumed": n }).to_string();
     let Some(stripper) = stream.stripper.as_mut() else {
-        return Ok((progress("rejected", 0), Vec::new()));
+        return Ok((consumed_json("rejected", 0)?, Vec::new()));
     };
     reserve_strip_call(stripper, chunk)?;
     let mut out = Vec::new();
     match stripper.feed(chunk, &mut out) {
-        Ok(n) => Ok((progress("need-more", n), out)),
+        Ok(n) => Ok((consumed_json("need-more", n)?, out)),
         Err(_) if stripper.out_of_memory() => Err(strip_stream_out_of_memory()),
         Err(StripError::Framing {
             diagnostic,
             written_bytes,
         }) => {
             stream.stripper = None;
-            stream.rejected = Some(rejected_json(&diagnostic, written_bytes));
-            Ok((progress("rejected", 0), out))
+            stream.rejected = Some(rejected_json(&diagnostic, written_bytes)?);
+            Ok((consumed_json("rejected", 0)?, out))
         }
         Err(StripError::Engine(e)) => Err(e.into()),
     }
@@ -776,12 +606,12 @@ pub fn strip_stream_finish(stream: StripStream) -> Result<(String, Vec<u8>), Fai
     reserve_strip_call(&mut stripper, &[])?;
     let mut out = Vec::new();
     match stripper.end(&mut out) {
-        Ok(summary) => Ok((stripped_json(summary), out)),
+        Ok(summary) => Ok((stripped_json(&summary)?, out)),
         Err(_) if stripper.out_of_memory() => Err(strip_stream_out_of_memory()),
         Err(StripError::Framing {
             diagnostic,
             written_bytes,
-        }) => Ok((rejected_json(&diagnostic, written_bytes), out)),
+        }) => Ok((rejected_json(&diagnostic, written_bytes)?, out)),
         Err(StripError::Engine(e)) => Err(e.into()),
     }
 }
@@ -1333,24 +1163,14 @@ fn written_json(
     checksum: Option<&str>,
     output_bytes: u64,
     warnings: &[Diagnostic],
-) -> String {
-    written_value(header_type, checksum, output_bytes, warnings).to_string()
-}
-
-fn written_value(
-    header_type: &str,
-    checksum: Option<&str>,
-    output_bytes: u64,
-    warnings: &[Diagnostic],
-) -> Json {
-    json!({
-        "status": "written",
-        "header_type": header_type,
-        "checksum": checksum,
-        "output_bytes": output_bytes,
-        "warnings": warnings.iter().map(diagnostic).collect::<Vec<_>>(),
-        "diagnostic": null,
-    })
+) -> Result<String, Failure> {
+    let doc = WrittenDocument::Written {
+        header_type,
+        checksum,
+        output_bytes,
+        warnings,
+    };
+    document(&doc, "write the result document")
 }
 
 /// A combine/convert error: a rejection is a verdict (status `rejected`,
@@ -1358,25 +1178,13 @@ fn written_value(
 /// is the host's condition (`FH_E_RANGE`), and an engine error is a call
 /// failure.
 ///
-/// The rejection document is built as the written one is: its room reserved
-/// (in Wasm) and the document allocated fallibly at its exact size, so a
+/// The rejection document is written as the others are ([`document`]), so a
 /// rejection that meets full memory is `FH_E_RANGE`, not a trap (review of
-/// #322; the bytes are unchanged).
+/// #322).
 fn written_error(error: CombineError) -> Result<(String, Vec<u8>), Failure> {
     match error {
         CombineError::Rejected(d) => {
-            reserve_room(
-                DOCUMENT_FIXED.saturating_add(diagnostic_tree(&d)),
-                "write the rejection",
-            )?;
-            let json = exact_document(&json!({
-                "status": "rejected",
-                "header_type": null,
-                "checksum": null,
-                "output_bytes": 0,
-                "warnings": [],
-                "diagnostic": diagnostic(&d),
-            }))?;
+            let json = document(&WrittenDocument::Rejected(&d), "write the rejection")?;
             Ok((json, Vec::new()))
         }
         CombineError::OutOfMemory(m) => Err(Failure::new(rc::RANGE, m)),
@@ -1413,7 +1221,7 @@ pub fn combine_bytes(
                 Some(&checksum),
                 output.len() as u64,
                 &warnings,
-            );
+            )?;
             Ok((json, output))
         }
         Err(e) => written_error(e),
@@ -1451,7 +1259,7 @@ pub enum CombineCall {
 /// The combine document of a rejection (as [`combine_bytes`] gives it);
 /// memory that runs out building it is `FH_E_RANGE`.
 fn rejected_written(d: &Diagnostic) -> Result<String, Failure> {
-    written_error(CombineError::Rejected(Box::new(d.clone()))).map(|(json, _)| json)
+    document(&WrittenDocument::Rejected(d), "write the rejection")
 }
 
 /// `fh_combine_stream_new`: a chunked combine of `metadata` (read from
@@ -1528,10 +1336,6 @@ impl CombineStream {
     }
 }
 
-fn progress_json(progress: &str) -> String {
-    json!({ "progress": progress }).to_string()
-}
-
 /// `fh_combine_stream_hash`: pass 1, `{"progress": "need-more" |
 /// "rejected"}`. The whole chunk is consumed, synchronously; nothing is
 /// released. After a rejection later chunks are not read.
@@ -1541,11 +1345,11 @@ pub fn combine_stream_hash(stream: &mut CombineStream, chunk: &[u8]) -> Result<S
             stream.settle(e)?;
         }
     }
-    Ok(progress_json(if stream.rejected.is_some() {
+    progress_json(if stream.rejected.is_some() {
         "rejected"
     } else {
         "need-more"
-    }))
+    })
 }
 
 /// `fh_combine_stream_hash_end`: the end of pass 1, `{"progress": "write" |
@@ -1559,11 +1363,11 @@ pub fn combine_stream_hash_end(stream: &mut CombineStream) -> Result<String, Fai
         }
     }
     stream.pass = CombinePass::Write;
-    Ok(progress_json(if stream.rejected.is_some() {
+    progress_json(if stream.rejected.is_some() {
         "rejected"
     } else {
         "write"
-    }))
+    })
 }
 
 /// `fh_combine_stream_write`: pass 2, `{"progress": "need-more" |
@@ -1577,8 +1381,7 @@ pub fn combine_stream_write(
     stream: &mut CombineStream,
     chunk: &[u8],
 ) -> Result<(String, Vec<u8>), Failure> {
-    let respond =
-        |p: &str, n: usize, out| Ok((json!({ "progress": p, "consumed": n }).to_string(), out));
+    let respond = |p: &str, n: usize, out| Ok((consumed_json(p, n)?, out));
     let mut out = Vec::new();
     let Some(live) = stream.live() else {
         return respond("rejected", 0, out);
@@ -1618,7 +1421,7 @@ pub fn combine_stream_finish(stream: CombineStream) -> Result<(String, Vec<u8>),
                 output_bytes,
                 warnings,
             } = summary;
-            let json = written_json(&header_type, Some(&checksum), output_bytes, &warnings);
+            let json = written_json(&header_type, Some(&checksum), output_bytes, &warnings)?;
             Ok((json, out))
         }
         Err(e) => {
@@ -1655,9 +1458,7 @@ pub fn convert_bytes(
 }
 
 /// The convert document of a result, and its output (empty on a
-/// rejection): the JSON written into one buffer of its exact size, with
-/// room for its tree reserved first (Wasm only), so it is `FH_E_RANGE`
-/// rather than a trap when it does not fit.
+/// rejection).
 fn converted(result: Result<Converted, CombineError>) -> Result<(String, Vec<u8>), Failure> {
     match result {
         Ok(converted) => {
@@ -1666,19 +1467,7 @@ fn converted(result: Result<Converted, CombineError>) -> Result<(String, Vec<u8>
                 header_type,
                 warnings,
             } = converted;
-            let tree = warnings.iter().fold(header_type.len() * 2, |a, d| {
-                a.saturating_add(diagnostic_tree(d))
-            });
-            reserve_room(
-                DOCUMENT_FIXED.saturating_add(tree),
-                "write the convert document",
-            )?;
-            let json = exact_document(&written_value(
-                &header_type,
-                None,
-                output.len() as u64,
-                &warnings,
-            ))?;
+            let json = written_json(&header_type, None, output.len() as u64, &warnings)?;
             Ok((json, output))
         }
         Err(e) => written_error(e),
@@ -1716,7 +1505,7 @@ pub fn convert_stream_feed(stream: &mut ConvertStream, chunk: &[u8]) -> Result<S
     // A feed only reads (the rejection comes from the finish), so its
     // errors are the reader's: memory, or a call failure.
     match stream.stream.feed(chunk) {
-        Ok(progress) => Ok(progress_of(progress)),
+        Ok(progress) => progress_of(progress),
         Err(e) => Err(verify_failure(e)),
     }
 }
@@ -1770,10 +1559,18 @@ fn migrate_room(plan: &RoomPlan) -> Result<(), layer::failure::Failure> {
     room(plan).map_err(|f| layer::failure::Failure::migrate(MigrateError::out_of_memory(f.message)))
 }
 
-/// Room for the small blocks a migrate call allocates before it plans any
-/// (its engine or stream, a state error): false when it cannot be had.
-pub fn begin_migrate() -> bool {
-    room(&RoomPlan::call("begin the migrate call")).is_ok()
+/// The largest allocation the module's emergency block is released for.
+pub(crate) const EMERGENCY_SERVES: usize = 4 << 10;
+
+/// Room for the small blocks a call allocates before it plans any (its
+/// engine or stream, an argument's or a state error): false when it cannot
+/// be had. Past what the emergency block serves: a smaller room would be had
+/// from that block at full memory, and the call's first large buffer would
+/// then take the rest of it, leaving nothing for the failure that follows.
+pub fn begin_call() -> bool {
+    let mut plan = RoomPlan::call("begin the call");
+    plan.bytes = plan.bytes.max(EMERGENCY_SERVES + 1);
+    room(&plan).is_ok()
 }
 
 /// Host misuse of a migrate stream's state: `FH_E_STATE`, plain text, no
@@ -1937,7 +1734,8 @@ pub fn migrate_stream_hash(stream: &mut MigrateStream, chunk: &[u8]) -> Result<S
         .live()?
         .hash(chunk)
         .map_err(|e| migrate_failure(&engine, layer::failure::Failure::migrate(e)))?;
-    Ok(progress_json("need-more"))
+    migrate_room(&RoomPlan::call(ANSWER)).map_err(|f| migrate_failure(&engine, f))?;
+    Ok(json!({ "progress": "need-more" }).to_string())
 }
 
 /// `fh_migrate_stream_hash_end`: the end of pass 1. `{"progress":
