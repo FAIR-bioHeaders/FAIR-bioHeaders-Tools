@@ -50,7 +50,7 @@ struct Allocator;
 const EMERGENCY_BYTES: usize = 64 << 10;
 /// The largest allocation the block is released for: reporting a failure
 /// allocates far less, and what it serves leaves most of the block free.
-pub(crate) const RELEASE_BYTES: usize = 4 << 10;
+const RELEASE_BYTES: usize = api::EMERGENCY_SERVES;
 const EMERGENCY: Layout = match Layout::from_size_align(EMERGENCY_BYTES, 16) {
     Ok(layout) => layout,
     Err(_) => panic!("emergency layout"),

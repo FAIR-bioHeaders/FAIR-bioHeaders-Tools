@@ -2531,8 +2531,10 @@ class FhCoreTest {
                     assertTrue(m.contains("memory ran out") || m.contains("cannot allocate") || m.contains("does not fit"),
                             m);
                     if (!m.contains("cannot allocate")) {
-                        ranOut.add(phase[0] + phase[1]);
-                        if (s != null) {
+                        // A call refused before it began left its stream as it was.
+                        boolean refused = m.contains("before the call began");
+                        ranOut.add(phase[0] + (refused ? " (refused)" : phase[1]));
+                        if (s != null && !refused) {
                             FhCombineStream t = s;
                             assertEquals(5, assertThrows(FhException.class, t::finish).code(), where);
                         }

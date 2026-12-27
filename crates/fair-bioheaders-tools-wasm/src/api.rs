@@ -1559,6 +1559,9 @@ fn migrate_room(plan: &RoomPlan) -> Result<(), layer::failure::Failure> {
     room(plan).map_err(|f| layer::failure::Failure::migrate(MigrateError::out_of_memory(f.message)))
 }
 
+/// The largest allocation the module's emergency block is released for.
+pub(crate) const EMERGENCY_SERVES: usize = 4 << 10;
+
 /// Room for the small blocks a call allocates before it plans any (its
 /// engine or stream, an argument's or a state error): false when it cannot
 /// be had. Past what the emergency block serves: a smaller room would be had
@@ -1566,7 +1569,7 @@ fn migrate_room(plan: &RoomPlan) -> Result<(), layer::failure::Failure> {
 /// then take the rest of it, leaving nothing for the failure that follows.
 pub fn begin_call() -> bool {
     let mut plan = RoomPlan::call("begin the call");
-    plan.bytes = plan.bytes.max(crate::abi::RELEASE_BYTES + 1);
+    plan.bytes = plan.bytes.max(EMERGENCY_SERVES + 1);
     room(&plan).is_ok()
 }
 

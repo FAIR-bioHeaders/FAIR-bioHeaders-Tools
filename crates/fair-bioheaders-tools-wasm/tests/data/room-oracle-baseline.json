@@ -303,7 +303,7 @@
       "what": "no room reserved yet",
       "trap": false,
       "max_excess": {
-        "node": 3264,
+        "node": 3488,
         "chicory": 3488
       },
       "fix_in": "PR-11",

@@ -3178,10 +3178,11 @@ sweep("memory-1")("a chunked combine across the point where memory runs out: FH_
         if (/cannot allocate/.test(e.message)) {
           ranOut.add(`${phase} (the host's copy)`);
         } else {
-          ranOut.add(calls > 0 ? `${phase} after ${phase}` : phase);
           // The module's failure finished the stream; a host copy that
-          // failed did not reach it.
-          if (s !== null) {
+          // failed did not reach it, nor did a call refused before it began.
+          const refused = /before the call began/.test(e.message);
+          ranOut.add(refused ? `${phase} (refused)` : calls > 0 ? `${phase} after ${phase}` : phase);
+          if (s !== null && !refused) {
             assert.throws(() => s.finish(), (x) => x instanceof FhError && x.code === 5, what);
             assert.throws(() => s.write(utf8("A")), (x) => x instanceof FhError && x.code === 5, what);
           }
