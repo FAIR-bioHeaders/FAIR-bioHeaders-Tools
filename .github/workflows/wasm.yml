@@ -126,7 +126,7 @@ jobs:
         run: cargo test --release --locked -- --nocapture
       - name: The room oracle's own rules (specs/021 R-01)
         working-directory: ${{ env.CRATE }}
-        run: cargo test --locked --features room-oracle --lib oracle::
+        run: 'cargo test --locked --features room-oracle --lib oracle::'
       - name: Build the module (and a fault-injection build for the trap tests, and a room-oracle build, specs/021 R-01)
         working-directory: ${{ env.CRATE }}
         # No absolute paths in the module: the checkout and the cargo home
