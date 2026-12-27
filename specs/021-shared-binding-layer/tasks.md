@@ -187,7 +187,7 @@ lines in its description.
 - [X] T061 [US3] Mask copied mode bits with `0o777` and never copy the Windows read-only attribute to the temporary file (F1 engine: `strip.rs:1178`, `combine.rs:1853`); temporary names `.NAME.fhstrip-XXXXXX` from `[a-z0-9]`, NAME cut to 64 characters and 128 bytes, at most 16 attempts (F7, FS-5)
 - [X] T061a [US3] Resolve strip and combine's output links as `check_paths` does, up to 40 in a row (F16)
 - [X] T062 [US3] Empty `expected-fail.json` for Unix; CHANGELOG line for F1 (strip, combine)
-- [ ] T063 [US6] Bug-hunt review against released strip/combine behaviour (FR-029): the existing `tests/combine.rs`, strip tests and the case set must pass unchanged
+- [X] T063 [US6] Bug-hunt review against released strip/combine behaviour (FR-029): the existing `tests/combine.rs`, strip tests and the case set must pass unchanged
 
 ---
 
