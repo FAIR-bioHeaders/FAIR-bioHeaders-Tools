@@ -133,12 +133,19 @@ fn union<'a>(sets: impl IntoIterator<Item = &'a Keys>) -> Keys {
 
 /// PyO3's `fn name` builds its dict from the shared document `document`
 /// (`binding::document`, spec 021), as `api.rs` builds its text: one key set,
-/// so there are no keys of its own to compare.
-fn assert_shared(py: &str, name: &str, document: &str) {
+/// so there are no keys to compare but `sets`, those PyO3 sets again on it.
+fn assert_shared(py: &str, name: &str, document: &str, sets: &[&str]) {
     let body = body(py, name);
     for part in [document, "dict_of(py, &"] {
         assert!(body.contains(part), "PyO3 {name}: no `{part}`");
     }
+    let own: Keys = set_items(body).into_values().flatten().collect();
+    assert_eq!(own, keys(sets), "PyO3 {name}: keys set beside the document");
+    assert_eq!(
+        body.matches("set_item(").count(),
+        sets.len(),
+        "PyO3 {name}: a key that is not a literal"
+    );
     let name = document.split(['(', ':']).next().unwrap();
     let wasm = source("fair-bioheaders-tools-wasm/src/api.rs");
     assert!(wasm.contains(name), "Wasm: no `{name}`");
@@ -183,7 +190,7 @@ fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
         py_report["item"],
         "selection and checksum keys vs PyO3 report_to_py"
     );
-    assert_shared(&py, "diagnostic_to_py", "DiagnosticDocument(d)");
+    assert_shared(&py, "diagnostic_to_py", "DiagnosticDocument(d)", &[]);
     let diagnostic = report["diagnostics[]"].clone();
     let py_prov = set_items(body(&py, "provenance_to_py"));
     assert_eq!(
@@ -309,6 +316,7 @@ fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
         &py,
         "header_report_to_py",
         "HeaderReportDocument::new(&result)",
+        &[],
     );
     // The five checks and the two kinds of raise have the keys of the results
     // PyO3 still builds itself.
@@ -388,7 +396,7 @@ fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
         seqcol["level1"], py_seqcol["l1"],
         "SeqCol level1 keys vs PyO3"
     );
-    assert_shared(&py, "stats_to_py", "VitalStatsDocument::new(&result)");
+    assert_shared(&py, "stats_to_py", "VitalStatsDocument::new(&result)", &[]);
 
     // --- combine and convert: written (with and without a checksum) and
     // rejected documents, against the PyO3 dicts less `output` and the C
@@ -715,7 +723,12 @@ fn fhgm_keys_match_pyo3_fhgm_to_py_and_the_c_constants() {
         assert_eq!(values[what], keys(want), "{what} values seen");
     }
 
-    assert_shared(&py, "fhgm_to_py", "FhgmDocument::new(result.as_ref())");
+    assert_shared(
+        &py,
+        "fhgm_to_py",
+        "FhgmDocument::new(result.as_ref())",
+        &["contract"],
+    );
     assert_eq!(
         doc_keys["report.rules"],
         keys(&["K1", "K2", "K3", "K4", "K5", "K6"])
