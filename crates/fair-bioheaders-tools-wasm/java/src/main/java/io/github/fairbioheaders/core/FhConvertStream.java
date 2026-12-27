@@ -15,7 +15,8 @@ import java.util.Objects;
  *
  * <p>A feed returns true once the read has failed (the convert is rejected): later feeds read
  * nothing and return true again, and {@link #finish} returns the rejection. A call failure
- * ({@link FhException} code 4 when the module's memory runs out) finishes the stream: later calls
+ * ({@link FhException} code 4 when the module's memory runs out) finishes the stream (but not a call
+ * refused before it began: README, Limits): later calls
  * throw code 5 (state); after {@link #close} they throw code 2 (invalid handle), and closing twice
  * is harmless. A chunk that cannot be copied into the module (code 4, from the host) leaves the
  * stream as it was. The instance stays usable in every case.

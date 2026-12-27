@@ -2981,7 +2981,10 @@ fn presize(
 ) -> Result<(), CombineError> {
     let bytes = output_bound(pass, first, rest, budget);
     let output = &mut pass.writer().bytes;
-    if output.try_grow_exact(bytes).is_err() || !small_room_beside(output) {
+    let had = output.capacity();
+    if output.try_grow_exact(bytes).is_err()
+        || (output.capacity() != had && !small_room_beside(output))
+    {
         pass.writer().out_of_memory = true;
         return Err(stream_out_of_memory());
     }

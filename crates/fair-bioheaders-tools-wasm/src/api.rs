@@ -294,7 +294,7 @@ fn plain(failure: layer::failure::Failure) -> Failure {
 /// applied).
 pub fn info(engine: &Engine) -> Result<String, Failure> {
     // The capabilities' lists, built from the engine's.
-    room(&RoomPlan::text("list the capabilities", Some(16 << 10))).map_err(plain)?;
+    room(&RoomPlan::capabilities("list the capabilities")).map_err(plain)?;
     let info = InfoDocument {
         capabilities: &engine.capabilities(),
         provenance: engine.provenance(),
@@ -1418,10 +1418,14 @@ pub(crate) const EMERGENCY_SERVES: usize = 4 << 10;
 /// be had. Past what the emergency block serves: a smaller room would be had
 /// from that block at full memory, and the call's first large buffer would
 /// then take the rest of it, leaving nothing for the failure that follows.
+///
+/// No message is built when it cannot be had: at full memory even that would
+/// spend the emergency block, for a call that must leave everything as it was.
 pub fn begin_call() -> bool {
-    let mut plan = RoomPlan::call("begin the call");
-    plan.bytes = plan.bytes.max(EMERGENCY_SERVES + 1);
-    room(&plan).is_ok()
+    let plan = RoomPlan::call("begin the call");
+    let bytes = plan.bytes.max(EMERGENCY_SERVES + 1);
+    !cfg!(target_arch = "wasm32")
+        || crate::oracle::try_room(&mut Vec::new(), bytes, plan.what).is_ok()
 }
 
 /// Host misuse of a migrate stream's state: `FH_E_STATE`, plain text, no

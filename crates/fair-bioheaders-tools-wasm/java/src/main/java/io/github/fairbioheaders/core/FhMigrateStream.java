@@ -27,7 +27,8 @@ import java.util.Objects;
  * refused} with {@code MIGRATE.input-changed} and the output already handed out is wrong: discard
  * it. A usage error found once the header block has ended is {@link FhException} code 3 from
  * {@link #hash}, its {@link FhException#document()} the M9.2 document. Calls out of order throw
- * code 5 (state). A call failure (code 4 when the module's memory runs out) finishes the stream:
+ * code 5 (state). A call failure (code 4 when the module's memory runs out) finishes the stream
+ * (but not a call refused before it began: README, Limits):
  * later calls throw code 5; after {@link #close} they throw code 2, and closing twice is harmless.
  * The instance stays usable in every case.
  */

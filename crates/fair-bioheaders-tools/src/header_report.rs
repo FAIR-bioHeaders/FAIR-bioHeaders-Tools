@@ -333,17 +333,27 @@ pub fn container_for_name(name: &str) -> Option<Container> {
         }
     }
     let mut base = base;
-    let first = suffix(base).to_lowercase();
-    if first == ".gz" || first == ".bgz" {
+    // Compared in place, as `.lower()` compares (no other character
+    // lower-cases to a letter of these): the Wasm export reserves no room.
+    let is = |name: &str, known: &[&str]| known.iter().any(|k| name.eq_ignore_ascii_case(k));
+    let first = suffix(base);
+    if is(first, &[".gz", ".bgz"]) {
         base = &base[..base.len() - first.len()];
     }
-    match suffix(base).to_lowercase().as_str() {
-        ".fa" | ".fasta" | ".fas" | ".fna" | ".faa" | ".ffn" | ".frn" | ".fsa" | ".mpfa" => {
-            Some(Container::Fasta)
-        }
-        ".gfa" => Some(Container::Gfa),
-        ".gff3" | ".gff" => Some(Container::Gff3),
-        _ => None,
+    let last = suffix(base);
+    if is(
+        last,
+        &[
+            ".fa", ".fasta", ".fas", ".fna", ".faa", ".ffn", ".frn", ".fsa", ".mpfa",
+        ],
+    ) {
+        Some(Container::Fasta)
+    } else if is(last, &[".gfa"]) {
+        Some(Container::Gfa)
+    } else if is(last, &[".gff3", ".gff"]) {
+        Some(Container::Gff3)
+    } else {
+        None
     }
 }
 

@@ -160,6 +160,16 @@ impl RoomPlan {
         }
     }
 
+    /// Room to list an engine's capabilities ([`crate::Engine::capabilities`]:
+    /// fixed names, whatever the options; measured under 16 KiB).
+    pub fn capabilities(what: &'static str) -> RoomPlan {
+        RoomPlan {
+            what,
+            bytes: (16 << 10) + FIXED,
+            basis: Basis::Values,
+        }
+    }
+
     /// Room for a text whose bytes are counted (`None`: too many to say).
     pub fn text(what: &'static str, bytes: Option<usize>) -> RoomPlan {
         RoomPlan {

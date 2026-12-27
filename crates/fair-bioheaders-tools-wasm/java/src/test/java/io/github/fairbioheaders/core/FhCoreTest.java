@@ -3592,6 +3592,23 @@ class FhCoreTest {
         }
     }
 
+    /** The oracle sees an infallible block outside its room, and the probe traps there. */
+    @Test
+    void theRoomOracleReportsAnOverrunAndItsProbeTrapsThere() throws Exception {
+        Assumptions.assumeTrue(RoomOracle.ON, "set -Dfhcore.oracleModule");
+        FhCore core = RoomOracle.core();
+        core.raw("fh_test_room_overrun", 1000);
+        assertEquals(List.of(), RoomOracle.violations(core));
+        core.raw("fh_test_room_overrun", 100_000);
+        List<JsonNode> found = RoomOracle.violations(core);
+        assertEquals(1, found.size());
+        assertEquals("fh_test_room_overrun", found.get(0).get("export").asText());
+        RoomOracle.probe(core, 0);
+        FhException e = assertThrows(FhException.class, () -> core.raw("fh_test_room_overrun", 200_000));
+        assertTrue(core.poisoned(), e.getMessage());
+        assertArrayEquals(new String[] {"fh_test_room_overrun", "begin the call"}, RoomOracle.refusedIn(e.getMessage()));
+    }
+
     /**
      * A call that finds memory full is refused before it touches anything (specs/021 T088, T042):
      * {@code FH_E_RANGE}, its handle usable, and the same call gives its result once memory is free. Every export is covered

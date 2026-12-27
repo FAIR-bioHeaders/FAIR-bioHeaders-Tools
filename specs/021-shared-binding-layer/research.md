@@ -93,8 +93,8 @@ a room for it beforehand would double what a call needs, or guess. So the oracle
   the live bytes, *not past them*: the growth pays for itself and nothing else, and any later
   infallible block beyond the room is still a violation (`oracle.rs`'s tests).
 - That showed what the entries had hidden: a growth can take the memory the call reserved for its
-  small blocks. So after each such growth 8 KiB are reserved and released
-  (`strip::small_room`, 256 KiB in vital stats), and without them the buffer is given back first
+  small blocks. So where infallible blocks can follow a growth, 8 KiB are reserved and released
+  after it (`strip::small_room`, 256 KiB in vital stats), and without them the buffer is given back first
   (`small_room_beside`), so that the error message has its memory. Wasm only.
 - Every export begins with a room of a little over 4 KiB (`api::begin_call`): more than the
   emergency block serves, or at full memory the block itself would be taken for it. A call that
@@ -105,6 +105,12 @@ a room for it beforehand would double what a call needs, or guess. So the oracle
 With every call refused before it can spend the emergency block, the `spent_block` test now calls
 every export with memory full and the block held: each is refused, and works once memory is free.
 Both harnesses assert that the baseline is empty.
+
+Probing no longer starts from an overrun, as there is none: for some cases of every call (Node 8 a
+process, and any with half again as many crossings; Java 1) each crossing is refused in turn, and
+none may trap. The oracle build also exports `fh_test_room_overrun`, a call that breaks the rule on
+purpose: both harnesses require the oracle to report it and the probe to trap there, or an oracle
+that had stopped looking would pass everything.
 
 Release identity: without the feature every hook is an `#[inline(always)]` no-op, and the release
 module built with `RUSTC_BOOTSTRAP=1 RUSTFLAGS=-Zlocation-detail=none` is byte-identical to the

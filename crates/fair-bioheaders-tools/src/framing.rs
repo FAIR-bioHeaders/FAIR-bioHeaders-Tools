@@ -308,6 +308,10 @@ impl Framer {
         chunk: Option<&[u8]>,
         out: &mut dyn FnMut(Part<'_>),
     ) -> Result<(), FramingError> {
+        if self.out_of_memory {
+            // A buffer that could not grow was given back.
+            return Err(self.ran_out());
+        }
         if let Some(c) = chunk {
             self.total += c.len() as u64;
         }

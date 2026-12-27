@@ -195,7 +195,7 @@ impl Decoder {
         if !crate::strip::small_room() {
             return Err(DecoderMemory {
                 what: "room beside its output buffer",
-                bytes: OUTPUT_BYTES,
+                bytes: crate::strip::SMALL_ROOM,
             });
         }
         Ok(Decoder {

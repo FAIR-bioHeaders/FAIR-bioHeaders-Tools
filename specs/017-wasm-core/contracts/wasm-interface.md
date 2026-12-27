@@ -96,10 +96,11 @@ After instantiation the host calls `_initialize()` once.
   given stays as it was, and the same call works once memory is free. This is
   the one `FH_E_RANGE` after which a stream goes on (any stream; also a
   chunked SeqCol, whose feeds otherwise answer `need-more` and leave running
-  out to `finish`). A buffer that grows with the input grows fallibly, with 8
-  KiB still free after it for the framer's few bytes and an error's message
-  (`strip::small_room`); without them the buffer is given back and the call is
-  the ordinary `FH_E_RANGE`. A SeqCol, whole or chunked, reserves 256 KiB
+  out to `finish`). The buffers that hold a header, a name, a GFF3 version
+  line or a chunk not yet framed grow fallibly, with 8
+  KiB still free after them for the framer's few bytes and an error's message
+  (`strip::small_room`; vitalStats keeps its 256 KiB); without that the
+  buffer is given back and the call is the ordinary `FH_E_RANGE`. A SeqCol, whole or chunked, reserves 256 KiB
   before it starts (chunked: at `fh_seqcol_stream_new`), and room for its
   level-1 digests and its document at the end.
 - Making a gzip/BGZF decoder (at the first bytes of a gzip input, in every

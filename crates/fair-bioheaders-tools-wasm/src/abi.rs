@@ -1648,6 +1648,19 @@ pub extern "C" fn fh_test_room_report() -> u32 {
     json_only(Ok(out))
 }
 
+/// Test only (`room-oracle`): a call that takes an infallible block of `n`
+/// bytes with no room for it, so that the tests know the oracle sees one: an
+/// overrun, and a trap under the probe.
+#[cfg(feature = "room-oracle")]
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_test_room_overrun(n: usize) -> u32 {
+    if !begin("fh_test_room_overrun") {
+        return NO_ROOM;
+    }
+    let block = std::hint::black_box(vec![1u8; n]);
+    json_only(Ok(block.len().to_string()))
+}
+
 /// Test only (`room-oracle`): set the probe. With `k >= 0` the module
 /// refuses the `k`-th *crossing* from now (0 is the first): the first block
 /// in a segment of room that would take live bytes past what memory is

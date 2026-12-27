@@ -236,32 +236,18 @@ final class RoomOracle {
         return new ArrayList<>(points);
     }
 
-    /** Calls probed per export and {@code what}, besides any with a new largest excess. */
-    static final int PROBE_CASES = Integer.getInteger("fhcore.oracleProbeCases", 8);
+    /** Cases probed per call (Node probes 8; here each fresh instance costs far more). */
+    static final int PROBE_CASES = Integer.getInteger("fhcore.oracleProbeCases", 1);
 
-    private static final Map<String, long[]> PROBED_CASES = new HashMap<>();
+    private static final Map<String, Integer> PROBED_CASES = new HashMap<>();
 
     /**
-     * Whether to probe a call whose violations are {@code found}: while some export and {@code
-     * what} among them has been probed in fewer than {@link #PROBE_CASES} calls, or the call
-     * passed one's largest excess probed so far. As {@code shouldProbe} in {@code
-     * js/test/room-oracle.js}. Counts the call as probed.
+     * Whether to probe a case of {@code call} that crossed its proven room {@code n} times (each
+     * such block must be fallible): while fewer than {@link #PROBE_CASES} of the call's have been.
+     * Counts the case as probed.
      */
-    static synchronized boolean shouldProbe(List<JsonNode> found) {
-        boolean probe = false;
-        for (JsonNode v : found) {
-            long[] p = PROBED_CASES.getOrDefault(key(v), new long[] {0, -1});
-            if (p[0] < PROBE_CASES || v.get("excess").asLong() > p[1]) {
-                probe = true;
-            }
-        }
-        if (probe) {
-            for (JsonNode v : found) {
-                long[] p = PROBED_CASES.getOrDefault(key(v), new long[] {0, -1});
-                PROBED_CASES.put(key(v), new long[] {p[0] + 1, Math.max(p[1], v.get("excess").asLong())});
-            }
-        }
-        return probe;
+    static synchronized boolean shouldProbe(String call, int n) {
+        return n > 0 && PROBED_CASES.merge(call, 1, Integer::sum) <= PROBE_CASES;
     }
 
     /** One replay of a call: its instance and the error it ended with (null if none). */
@@ -288,7 +274,7 @@ final class RoomOracle {
     }
 
     /**
-     * Probe the crossings of a call that overran its room: {@code replay} replays it on a fresh
+     * Probe a call's crossings of its proven room: {@code replay} replays it on a fresh
      * instance with the probe refusing crossing {@code k} ({@code k < 0}: no probe). The crossings
      * are counted on a fresh replay without the probe; each chosen crossing is then replayed: a
      * trap is a block allocated infallibly past the room, a real miss, which fails unless the

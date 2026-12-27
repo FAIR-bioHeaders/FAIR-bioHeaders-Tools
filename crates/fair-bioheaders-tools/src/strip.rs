@@ -893,7 +893,7 @@ pub(crate) fn reserve_and_release(bytes: usize) -> bool {
 /// memory (Wasm only, where memory only grows): the framer's few bytes, an
 /// error's message and its box. The growth may have taken what the call
 /// reserved for them.
-const SMALL_ROOM: usize = 8 << 10;
+pub(crate) const SMALL_ROOM: usize = 8 << 10;
 
 /// Whether [`SMALL_ROOM`] is free (always, natively).
 pub(crate) fn small_room() -> bool {

@@ -176,7 +176,7 @@ export function probePoints(n, found = []) {
 }
 
 /**
- * Classify the crossings of a call that overran its room. `replay(k)`
+ * Classify a call's crossings of its proven room. `replay(k)`
  * replays it on a fresh instance with the probe refusing crossing `k`
  * (and every later block past where memory then ended; `k < 0`: no
  * probe) and returns that instance. The crossings are counted on a fresh
@@ -226,30 +226,23 @@ export function refusedIn(message) {
   return m ? { export: m[1], what: m[2] } : undefined;
 }
 
-/** Calls probed per export and `what` in one process, besides any with a new largest excess. */
+/** Cases probed per call in one process, besides any with far more crossings. */
 export const PROBE_CASES = Number(process.env.FH_WASM_ORACLE_PROBE_CASES ?? 8);
 const probedCases = new Map();
 
 /**
- * Whether to probe a call whose violations are `found`: while some
- * export and `what` among them has been probed in fewer than PROBE_CASES
- * calls, or the call passed one's largest excess probed so far (each
- * probe replays the call, so probing every overrunning call of 44,607
- * parity cases would take hours). Counts the call as probed.
+ * Whether to probe a case of `call` that crossed its proven room `n` times
+ * (each such block must be fallible): while fewer than PROBE_CASES of the
+ * call's have been, or it has over half again as many crossings as any of
+ * those (each probe replays the case, so probing all 44,709 would take
+ * hours). Counts the case as probed.
  */
-export function shouldProbe(found) {
-  let probe = false;
-  for (const v of found) {
-    const p = probedCases.get(key(v)) ?? { calls: 0, excess: -1 };
-    if (p.calls < PROBE_CASES || v.excess > p.excess) probe = true;
-  }
-  if (probe) {
-    for (const v of found) {
-      const p = probedCases.get(key(v)) ?? { calls: 0, excess: -1 };
-      probedCases.set(key(v), { calls: p.calls + 1, excess: Math.max(p.excess, v.excess) });
-    }
-  }
-  return probe;
+export function shouldProbe(call, n) {
+  if (n === 0) return false;
+  const p = probedCases.get(call) ?? { cases: 0, most: 0 };
+  if (p.cases >= PROBE_CASES && n <= 1.5 * p.most) return false;
+  probedCases.set(call, { cases: p.cases + 1, most: Math.max(p.most, n) });
+  return true;
 }
 
 /** The baseline entry of `v` (or undefined). */

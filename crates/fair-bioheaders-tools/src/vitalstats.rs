@@ -236,6 +236,9 @@ pub struct FastaStats {
     name: Vec<u8>,
     length: u64,
     contig: u64,
+    /// Memory ran out: the length lists are not whole, and every later call
+    /// says so again.
+    out_of_memory: bool,
 }
 
 impl Default for FastaStats {
@@ -265,7 +268,14 @@ impl FastaStats {
             name: Vec::with_capacity(NAME_BYTES),
             length: 0,
             contig: 0,
+            out_of_memory: false,
         }
+    }
+
+    /// Latch `result`'s out of memory.
+    fn latch<T>(&mut self, result: Result<T, Stop>) -> Result<T, Stop> {
+        self.out_of_memory |= matches!(result, Err(Stop::OutOfMemory));
+        result
     }
 
     fn close_contig(&mut self) -> Result<(), Stop> {
@@ -375,6 +385,14 @@ impl FastaStats {
     }
 
     fn push(&mut self, chunk: &[u8]) -> Result<(), Stop> {
+        if self.out_of_memory {
+            return Err(Stop::OutOfMemory);
+        }
+        let result = self.read(chunk);
+        self.latch(result)
+    }
+
+    fn read(&mut self, chunk: &[u8]) -> Result<(), Stop> {
         let size = chunk.len();
         let mut position = 0;
         while position < size {
@@ -445,7 +463,11 @@ impl FastaStats {
     }
 
     fn finish(&mut self) -> Result<VitalStats, Stop> {
-        self.close_record()?;
+        if self.out_of_memory {
+            return Err(Stop::OutOfMemory);
+        }
+        let closed = self.close_record();
+        self.latch(closed)?;
         if self.records == 0 {
             return Err(Stop::Data("the FASTA holds no '>' records".to_owned()));
         }

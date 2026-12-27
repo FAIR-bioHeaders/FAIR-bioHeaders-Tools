@@ -437,7 +437,10 @@ the metadata, so about 0.5 GiB at the default limit.
   beside its inputs, or when that block is spent and cannot be taken back:
   `FH_E_RANGE`, "memory ran out before the call began". It touched nothing:
   its streams and handles stay usable, and the same call works once memory is
-  free. After any other `FH_E_RANGE` a stream is finished.
+  free. After any other `FH_E_RANGE` a stream is finished. A host method that
+  makes several module calls for one chunk (the strip, combine and migrate
+  streams' `pieces`, `write` and `feed`) can be refused after part of the chunk
+  was read: do not give it that chunk again; start the stream again.
 - Making a gzip/BGZF decoder that does not fit is `FH_E_RANGE`, in every
   call and stream (T088, Tools#310; before, the calls that reserve no
   working room trapped there: the chunked SeqCol's first gzip feed with

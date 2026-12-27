@@ -460,6 +460,8 @@ pub struct SeqColDigester {
     /// The last character was CR (a lone CR if the next is not LF).
     after_cr: bool,
     lone_cr: bool,
+    /// Whether the name or the collection took memory in this feed.
+    grew: bool,
 }
 
 impl Default for SeqColDigester {
@@ -492,6 +494,7 @@ impl SeqColDigester {
             pending: None,
             partial: [0; 4],
             partial_len: 0,
+            grew: false,
             partial_need: 0,
             failed: None,
             held: DOCUMENT_BYTES,
@@ -573,13 +576,14 @@ impl SeqColDigester {
 
     /// Feed the next bytes. After an error every call returns it again.
     pub fn feed(&mut self, data: &[u8]) -> Result<(), SeqColError> {
+        self.grew = false;
         self.read(data)?;
-        // What the collection took may have been all that was left.
-        if crate::strip::small_room() {
-            Ok(())
-        } else {
-            self.out_of_memory()
+        // What the collection took may have been all that was left. A feed
+        // that took nothing (sequence only) leaves it as it was.
+        if self.grew && !crate::strip::small_room() {
+            return self.out_of_memory();
         }
+        Ok(())
     }
 
     fn read(&mut self, mut data: &[u8]) -> Result<(), SeqColError> {
@@ -741,6 +745,7 @@ impl SeqColDigester {
             if peak > self.max_held {
                 return self.over();
             }
+            self.grew = true;
             if self.name.try_grow_exact(target - self.name.len()).is_err() {
                 return self.out_of_memory();
             }
@@ -765,6 +770,7 @@ impl SeqColDigester {
         if !self.in_record {
             return Ok(());
         }
+        self.grew = true;
         let c = &mut self.collection;
         let mut sequence = String::new();
         if fault::fails_at(c.names.len() + 1)

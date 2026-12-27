@@ -569,7 +569,7 @@ export declare class SeqColStream {
  * A chunked vitalStats (interface 0.8): each feed consumes its whole chunk and answers `complete`
  * once the verdict (a rejection, or no statistics) is known; later feeds read nothing. A chunk that
  * is not bytes, or whose buffer is detached, is `FhError` 3; a call failure (`FhError` 4 when memory runs out) finishes the stream
- * (later calls `FhError` 5).
+ * (later calls `FhError` 5), but not a call refused before it began (README, Limits).
  */
 export declare class VitalStatsStream {
   readonly handle: number;
@@ -584,7 +584,8 @@ export declare class VitalStatsStream {
  * rejection is a result (`rejected`; `finish` returns it); a second pass that differs from the
  * first is `FhError` 3 at `finish`; calls out of order are `FhError` 5; a chunk that is not bytes
  * (a string, null, a detached buffer) is `FhError` 3; a call failure (`FhError` 4 when memory runs
- * out) finishes the stream (later calls `FhError` 5).
+ * out) finishes the stream
+ * (later calls `FhError` 5), but not a call refused before it began (README, Limits).
  */
 export declare class CombineStream {
   readonly handle: number;
@@ -603,7 +604,8 @@ export declare class CombineStream {
  * A chunked convert (interface 0.10): each feed consumes its whole chunk and answers `complete`
  * once the read has failed (the convert is rejected); later feeds read nothing. A chunk that is
  * not bytes (a string, null, a detached buffer) is `FhError` 3; a call failure (`FhError` 4 when
- * memory runs out) finishes the stream (later calls `FhError` 5).
+ * memory runs out) finishes the stream
+ * (later calls `FhError` 5), but not a call refused before it began (README, Limits).
  */
 export declare class ConvertStream {
   readonly handle: number;
@@ -613,7 +615,7 @@ export declare class ConvertStream {
   free(): void;
 }
 
-/** A chunked read, in bounded memory (interface 0.10): memory that runs out is `FhError` 4 and finishes the stream. */
+/** A chunked read, in bounded memory (interface 0.10): memory that runs out is `FhError` 4 and finishes the stream (but not a call refused before it began: README, Limits). */
 export declare class Stream {
   readonly handle: number;
   readonly op: number;
@@ -669,7 +671,8 @@ export interface MigrateResult extends WithJson {
  * A chunked migrate (interface 0.12). Pass 1: `hash` (the whole chunk), then `endHash` ("write",
  * or "done" for every status but `migrated` and for a check). Pass 2: `pieces` or `write`, then
  * `finish`. Output is provisional until `finish` (a second pass that differs ends `refused`,
- * `MIGRATE.input-changed`); calls out of order are `FhError` 5; a call failure finishes the stream.
+ * `MIGRATE.input-changed`); calls out of order are `FhError` 5; a call failure finishes the stream,
+ * but not a call refused before it began (README, Limits).
  */
 export declare class MigrateStream {
   readonly handle: number;

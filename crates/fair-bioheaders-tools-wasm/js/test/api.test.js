@@ -2527,6 +2527,16 @@ sweep("memory-3")("a SeqCol stream of names of at most 4 KiB with little memory 
   console.log(`SeqCol names of 3,000 and 7 bytes, 0 to 4,000 bytes free past a call's first room: ${JSON.stringify(tally)}`);
 });
 
+sweep("memory-3")("a SeqCol feed of sequence only, with little memory free during it alone, costs nothing (spec 021 PR-11)", { skip }, () => {
+  const module_ = sweepModule();
+  const parts = [">chr1\nACGT\n", "ACGTACGTAC\n".repeat(300), "ACGTACGTAC\n".repeat(300), "ACGT\n"].map(utf8);
+  const input = new Uint8Array(Buffer.concat(parts));
+  const reference = load().engine().seqcol(input).json;
+  for (const free of [0, 2000, BEGIN, 4500, 6000, 8000, 8300, 12000]) {
+    assert.equal(seqcolAtEdge(module_, parts, input, reference, 2, free, `${free} bytes free`), free < 4096 ? "refused" : "same");
+  }
+});
+
 sweep("memory-3")("SeqCol streams of short names at every free-memory edge: FH_E_RANGE or the whole input's result, never a trap (review of #327)", { skip }, () => {
   // After 130 tiny records, a feed of names of 4,000, 2,000, 1,000 and 500
   // bytes (each growth at most 4 KiB, about 64 KB in all) and 40 of 7 bytes,
@@ -4659,6 +4669,33 @@ test("engine options: a key given twice and a text over the limits are refused (
   assert.equal(core.poisoned, false);
 });
 
+// The oracle itself sees an infallible block outside its room, and the probe
+// traps there: with an empty baseline no other test would notice that it had
+// stopped looking (specs/021 R-01).
+test("the room oracle reports an overrun and its probe traps there (spec 021 R-01)", { skip: skip || !ORACLE }, () => {
+  const run = (n, k) => {
+    const core = oracleCore();
+    setProbe(core, k);
+    let error;
+    try {
+      core.raw("fh_test_room_overrun", n);
+    } catch (x) {
+      error = x;
+    }
+    return { core, error };
+  };
+  // Within the room every call begins with: nothing.
+  assert.deepEqual(violations(run(1000, -1).core), []);
+  const { core, error } = run(100_000, -1);
+  assert.equal(error, undefined);
+  const [v, ...more] = violations(core);
+  assert.deepEqual([v.export, v.what, more.length], ["fh_test_room_overrun", "begin the call", 0]);
+  assert.ok(v.excess > 90_000 && v.excess < 100_100, JSON.stringify(v));
+  const probe = run(100_000, 0);
+  assert.equal(probe.core.poisoned, true);
+  assert.deepEqual(refusedIn(probe.error.message), { export: "fh_test_room_overrun", what: "begin the call" });
+});
+
 // Spec 021 T039 (PR-10): the header report was built with no room reserved
 // at all. Every step now reserves its own, from what the step before read;
 // only the reader's fallible buffers grow past it (the baseline's entry).
@@ -4871,6 +4908,8 @@ test("every export with memory full is refused before it begins (spec 021 R-01)"
       // call on the same handle gives its result.
       assert.equal(r.rc, 4, `${name}: ${r.json}`);
       assert.match(JSON.parse(r.json).message, /^memory ran out before the call began/, name);
+      // The emergency block (64 KiB) is still held.
+      assert.equal(core.rawNumber("fh_alloc", 32768), 0, name);
       for (const [p, size] of filled) core.rawVoid("fh_free", p, size);
       const again = core.raw(name, ...flat(handle));
       assert.deepEqual([again.rc, again.handle === 0], [0, ok.handle === 0], `${name}: ${again.json}`);
@@ -4883,4 +4922,14 @@ test("every export with memory full is refused before it begins (spec 021 R-01)"
     if (error !== undefined) trapped.push({ export: name, error });
   }
   checkSpentBlock(trapped);
+});
+
+test("a genome name's container with memory full: nothing is allocated (spec 021 PR-11)", { skip: skip || !ORACLE }, () => {
+  for (const length of [100, 5000, 100_000]) {
+    const core = oracleCore();
+    const names = [`x.${"A".repeat(length)}`, `${"x".repeat(length)}.FNA.Gz`];
+    const free = Math.max(...names.map((n) => n.length));
+    leaveOnly(core, free);
+    assert.deepEqual(names.map((n) => core.containerForName(n)), [CONTAINER.UNSUPPORTED, CONTAINER.FASTA]);
+  }
 });

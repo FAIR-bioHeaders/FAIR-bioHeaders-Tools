@@ -12,7 +12,7 @@
 
 use crate::framing::{Kind, Part};
 use crate::room_mark::TryGrow;
-use crate::strip::{grow_beside, small_room_beside};
+use crate::strip::{grow_beside, small_room, small_room_beside};
 use sha2::{Digest, Sha512_256};
 
 /// Bytes of one compared GFF3 directive kept at most (`MAX_DIRECTIVE_BYTES`).
@@ -42,16 +42,14 @@ pub struct Scan {
     out_of_memory: bool,
 }
 
-/// `data` copied, fallibly when `fallible` (`None` when memory ran out).
+/// `data` copied, fallibly when `fallible` (`None` when memory ran out). The
+/// caller checks the small room after its last such copy.
 fn copy(data: &[u8], fallible: bool) -> Option<Vec<u8>> {
     if !fallible {
         return Some(data.to_vec());
     }
     let mut out = Vec::new();
     out.try_grow_exact(data.len()).ok()?;
-    if !small_room_beside(&mut out) {
-        return None;
-    }
     out.extend_from_slice(data);
     Some(out)
 }
@@ -69,9 +67,6 @@ fn lossy(data: &[u8], fallible: bool) -> Option<String> {
         .sum();
     let mut out = String::new();
     out.try_grow_exact(len).ok()?;
-    if !crate::strip::small_room() {
-        return None;
-    }
     for chunk in data.utf8_chunks() {
         out.push_str(chunk.valid());
         if !chunk.invalid().is_empty() {
@@ -183,7 +178,9 @@ impl Scan {
             self.out_of_memory = true;
             return;
         };
-        if self.fallible && !grow_beside(&mut self.header, 1) {
+        if self.fallible
+            && (self.header.try_grow(1).is_err() || !small_room_beside(&mut self.header))
+        {
             self.out_of_memory = true;
             return;
         }
@@ -257,7 +254,8 @@ impl Scan {
             }
         } else if data.starts_with(b"#") && !self.recorded_directive_prefix(data) {
             self.directive_line = if data.len() <= MAX_DIRECTIVE_BYTES {
-                let Some(kept) = copy(data, self.fallible) else {
+                let kept = copy(data, self.fallible).filter(|_| !self.fallible || small_room());
+                let Some(kept) = kept else {
                     self.out_of_memory = true;
                     return;
                 };
@@ -301,7 +299,9 @@ impl Scan {
             self.out_of_memory = true;
             return;
         };
-        if self.fallible && !grow_beside(&mut self.directives, 1) {
+        if self.fallible
+            && (self.directives.try_grow(1).is_err() || !small_room_beside(&mut self.directives))
+        {
             self.out_of_memory = true;
             return;
         }
