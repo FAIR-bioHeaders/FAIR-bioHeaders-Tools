@@ -328,7 +328,7 @@ sweep("memory-4")("SeqCol when the module's memory runs out below the limit is F
       (e) =>
         e instanceof FhError &&
         e.code === 4 &&
-        /memory ran out computing the sequence collection at record \d+, below the seqcol_memory_bytes limit of (2147483648|3221225472) bytes.*use a host with more memory, or read the input in chunks if it was passed whole|does not fit in the module's memory/.test(e.message),
+        /memory ran out computing the sequence collection at record \d+, below the seqcol_memory_bytes limit of (2147483648|3221225472) bytes.*use a host with more memory, or read the input in chunks if it was passed whole|memory ran out reserving room to write the SeqCol document/.test(e.message),
       what,
     );
     // The stream reports it from finish.
@@ -472,7 +472,7 @@ test("a SeqCol document of 2^32 bytes or more is FH_E_RANGE, not a trap (review 
   const chunks = Array(720).fill(member);
   await assert.rejects(
     () => engine.seqcolChunks(chunks),
-    (e) => e instanceof FhError && e.code === 4 && /the SeqCol document of \d+ bytes does not fit/.test(e.message),
+    (e) => e instanceof FhError && e.code === 4 && /reserving room to write the SeqCol document/.test(e.message),
   );
   assert.equal(core.poisoned, false);
   assert.equal(engine.seqcol(new TextEncoder().encode(">s\nACGT\n")).status, "computed");

@@ -367,34 +367,46 @@ pub(crate) fn escapes_len(text: &str) -> usize {
 
 /// Append [`py_repr`]`(text)` to `out` (no allocation of its own).
 pub fn push_py_repr(out: &mut String, text: &str) {
-    use std::fmt::Write as _;
+    // Writing to a String cannot fail.
+    let _ = write_py_repr(out, text);
+}
+
+/// [`py_repr`]`(text)` as a `Display`: written in pieces, never built.
+pub(crate) struct PyRepr<'a>(pub(crate) &'a str);
+
+impl std::fmt::Display for PyRepr<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write_py_repr(f, self.0)
+    }
+}
+
+fn write_py_repr(out: &mut impl std::fmt::Write, text: &str) -> std::fmt::Result {
     let quote = py_repr_quote(text);
-    out.push(quote);
+    out.write_char(quote)?;
     for c in text.chars() {
         match c {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
+            '\\' => out.write_str("\\\\"),
+            '\n' => out.write_str("\\n"),
+            '\r' => out.write_str("\\r"),
+            '\t' => out.write_str("\\t"),
             c if c == quote => {
-                out.push('\\');
-                out.push(c);
+                out.write_char('\\')?;
+                out.write_char(c)
             }
             c if !py_printable(c) => {
                 let code = c as u32;
-                // Writing to a String cannot fail.
-                let _ = if code <= 0xff {
+                if code <= 0xff {
                     write!(out, "\\x{code:02x}")
                 } else if code <= 0xffff {
                     write!(out, "\\u{code:04x}")
                 } else {
                     write!(out, "\\U{code:08x}")
-                };
+                }
             }
-            c => out.push(c),
-        }
+            c => out.write_char(c),
+        }?;
     }
-    out.push(quote);
+    out.write_char(quote)
 }
 
 /// A scalar after resolution, used for keys and values.

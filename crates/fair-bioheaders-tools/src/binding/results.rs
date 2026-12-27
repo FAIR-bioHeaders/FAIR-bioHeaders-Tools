@@ -346,7 +346,7 @@ impl Walk for StripDocument<'_> {
 }
 
 /// A member that is `true`, `false` or null.
-fn maybe<S: Sink>(sink: &mut S, key: &str, value: Option<bool>) -> Result<(), S::Error> {
+pub(super) fn maybe<S: Sink>(sink: &mut S, key: &str, value: Option<bool>) -> Result<(), S::Error> {
     sink.key(key)?;
     match value {
         Some(value) => sink.bool(value),
@@ -355,7 +355,7 @@ fn maybe<S: Sink>(sink: &mut S, key: &str, value: Option<bool>) -> Result<(), S:
 }
 
 /// A member that `each` writes, or null.
-fn optional<S: Sink, T>(
+pub(super) fn optional<S: Sink, T>(
     sink: &mut S,
     key: &str,
     item: Option<&T>,

@@ -273,6 +273,12 @@ fn suggestion<S: Sink>(sink: &mut S, s: &Suggestion) -> Result<(), S::Error> {
 /// A diagnostic in the flattened form of the Wasm reports (M9).
 pub(crate) fn diagnostic<S: Sink>(sink: &mut S, d: &Diagnostic) -> Result<(), S::Error> {
     sink.begin_object()?;
+    diagnostic_members(sink, d)?;
+    sink.end_object()
+}
+
+/// A diagnostic's members, for an object that holds more.
+pub(crate) fn diagnostic_members<S: Sink>(sink: &mut S, d: &Diagnostic) -> Result<(), S::Error> {
     text(sink, "severity", Some(d.severity.as_str()))?;
     text(sink, "code", Some(d.code))?;
     text(sink, "rule", d.rule)?;
@@ -281,8 +287,7 @@ pub(crate) fn diagnostic<S: Sink>(sink: &mut S, d: &Diagnostic) -> Result<(), S:
     number(sink, "header_line", d.location.header_line)?;
     number(sink, "byte_offset", d.location.byte_offset)?;
     number(sink, "byte_len", d.location.byte_len)?;
-    text(sink, "json_pointer", d.location.json_pointer.as_deref())?;
-    sink.end_object()
+    text(sink, "json_pointer", d.location.json_pointer.as_deref())
 }
 
 fn ledger_entry<S: Sink>(sink: &mut S, e: &LedgerEntry) -> Result<(), S::Error> {

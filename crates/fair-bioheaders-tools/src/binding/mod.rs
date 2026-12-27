@@ -19,6 +19,7 @@
 //! - [`room`]: upper bounds of what a call allocates.
 
 pub mod calls;
+pub mod computed;
 pub mod document;
 pub mod failure;
 pub mod options;

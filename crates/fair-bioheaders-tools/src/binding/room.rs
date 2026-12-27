@@ -148,6 +148,18 @@ impl RoomPlan {
         }
     }
 
+    /// Room to read one chunk of an input: the gzip decoder (about 110 KiB,
+    /// made at the first push of a gzip input), the framer's few bytes, a
+    /// diagnostic and the call's answer. What grows with the input is not in
+    /// it.
+    pub fn chunk(what: &'static str) -> RoomPlan {
+        RoomPlan {
+            what,
+            bytes: 256 << 10,
+            basis: Basis::Values,
+        }
+    }
+
     /// Room for a text whose bytes are counted (`None`: too many to say).
     pub fn text(what: &'static str, bytes: Option<usize>) -> RoomPlan {
         RoomPlan {
