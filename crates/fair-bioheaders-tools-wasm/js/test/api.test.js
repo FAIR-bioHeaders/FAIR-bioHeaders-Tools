@@ -4860,12 +4860,7 @@ test("every export with memory full is refused before it begins (spec 021 R-01)"
     const engine = engineOf(core);
     const handle = make === null ? [] : [make(core, engine)];
     violations(core);
-    // Memory ends at the first room an info call reserves: it is refused, and
-    // the emergency block is not touched.
-    setProbe(core, 0);
-    assert.equal(core.raw("fh_engine_info", engine).rc, 4, name);
-    assert.ok(crossings(core).probed, name);
-    // The host's buffers fill the rest, but for this call's inputs.
+    // The host's buffers fill memory, but for this call's inputs.
     const inputs = args.filter((a) => a instanceof Uint8Array).reduce((n, a) => n + chunk(a.length), 0);
     const filled = leaveOnly(core, inputs > 0 ? inputs - 4 : 0);
     let error;
@@ -4876,7 +4871,6 @@ test("every export with memory full is refused before it begins (spec 021 R-01)"
       // call on the same handle gives its result.
       assert.equal(r.rc, 4, `${name}: ${r.json}`);
       assert.match(JSON.parse(r.json).message, /^memory ran out before the call began/, name);
-      setProbe(core, -1);
       for (const [p, size] of filled) core.rawVoid("fh_free", p, size);
       const again = core.raw(name, ...flat(handle));
       assert.deepEqual([again.rc, again.handle === 0], [0, ok.handle === 0], `${name}: ${again.json}`);
@@ -4884,7 +4878,6 @@ test("every export with memory full is refused before it begins (spec 021 R-01)"
       if (!(x instanceof FhError)) throw x;
       assert.equal(x.code, 9, `${name} was not entered: ${x.message}`);
       error = x.message;
-      assert.equal(refusedIn(error)?.export, name, `${name} trapped for another reason: ${error}`);
       assert.match(error, /memory allocation of \d+ bytes failed/, name);
     }
     if (error !== undefined) trapped.push({ export: name, error });

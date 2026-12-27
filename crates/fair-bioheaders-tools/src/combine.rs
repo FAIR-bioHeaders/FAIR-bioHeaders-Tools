@@ -2282,9 +2282,13 @@ impl<W: Write> Pass<W> {
         if let Some(placeholder) = self.placeholder.take() {
             let placeholder = placeholder?;
             if self.fallible {
-                // The checksum stream's framer copies the lead.
+                // The checksum stream's framer copies the lead, beside what
+                // it takes for the header after it: a long lead's copies
+                // alone use up the room the call reserved.
+                let lead = self.lead.len().saturating_mul(room::PER_LEAD_BYTE);
+                let header = placeholder.len().saturating_mul(room::PER_HEADER_BYTE);
                 reserve_room(
-                    self.lead.len().saturating_mul(room::PER_LEAD_BYTE),
+                    lead.saturating_add(header).saturating_add(STREAM_ROOM),
                     "hash the GFF3 version line",
                 )?;
             }
