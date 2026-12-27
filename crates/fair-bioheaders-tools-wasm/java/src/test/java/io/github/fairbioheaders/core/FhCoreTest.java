@@ -7,6 +7,7 @@ package io.github.fairbioheaders.core;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -2244,6 +2245,9 @@ class FhCoreTest {
         }
     }
 
+    /** A little more than the room every call begins with (4 KiB). */
+    private static final long BEGIN = 4096 + 32;
+
     /** The {@code chunk}-byte pieces of {@code input}. */
     private static List<byte[]> piecesOf(byte[] input, int chunk) {
         List<byte[]> parts = new ArrayList<>();
@@ -2255,16 +2259,19 @@ class FhCoreTest {
 
     /**
      * One SeqCol stream fed {@code parts} (whose concatenation is {@code input}) on a fresh instance,
-     * all but {@code free} bytes beside the host's copy of part {@code at} taken while it runs. Every
-     * feed must answer need-more (a stream reports running out of memory from finish, never from a
-     * feed) and never trap; the outcome is "same" (finish gives the reference) or "range" (finish is
-     * FH_E_RANGE). The instance then gives the reference again, whole and chunked.
+     * all but {@code free} bytes beside the host's copy of part {@code at} taken while it runs. A feed
+     * that begins must answer need-more (a stream reports running out of memory from finish, never
+     * from a feed) and never trap; one refused before it began took nothing, and the same feed works
+     * with the memory given back. The outcome is "same" (finish gives the reference), "range" (finish
+     * is FH_E_RANGE) or "refused" (then the reference). The instance then gives the reference again,
+     * whole and chunked.
      */
     private static String seqcolAtEdge(List<byte[]> parts, byte[] input, String reference, int at, long free, String label)
             throws Exception {
         FhCore core = RoomOracle.sweepCore();
         FhEngine engine = core.engine();
         String outcome;
+        boolean refused = false;
         try (FhSeqColStream s = engine.seqcolStream()) {
             for (int i = 0; i < parts.size(); i++) {
                 byte[] part = parts.get(i);
@@ -2272,7 +2279,9 @@ class FhCoreTest {
                 try {
                     assertFalse(s.feed(part), label);
                 } catch (FhException e) {
-                    throw new AssertionError(label + ": feed " + i + ": " + e.code() + " " + e.getMessage()
+                    refused = i == at && e.code() == 4 && !core.poisoned()
+                            && e.getMessage().startsWith("memory ran out before the call began");
+                    if (!refused) throw new AssertionError(label + ": feed " + i + ": " + e.code() + " " + e.getMessage()
                             + " (poisoned: " + core.poisoned() + ")", e);
                 } finally {
                     if (!core.poisoned()) {
@@ -2281,14 +2290,18 @@ class FhCoreTest {
                         }
                     }
                 }
+                if (refused && i == at) {
+                    assertFalse(s.feed(part), label);
+                }
             }
             try {
                 assertEquals(reference, s.finish(), label);
-                outcome = "same";
+                outcome = refused ? "refused" : "same";
             } catch (FhException e) {
                 assertFalse(core.poisoned(), label + ": " + e.getMessage());
                 assertEquals(4, e.code(), label + ": " + e.getMessage());
                 assertTrue(e.getMessage().contains("memory ran out computing the sequence collection"), label + ": " + e.getMessage());
+                assertFalse(refused, label + ": " + e.getMessage());
                 outcome = "range";
             }
         }
@@ -2310,10 +2323,11 @@ class FhCoreTest {
         System.arraycopy(second, 0, input, first.length, second.length);
         String reference = FhCore.load().engine().seqcol(input);
         List<byte[]> parts = List.of(first, second);
-        for (long free = 1104; free <= 1320; free += 8) {
+        // Past the room a call begins with, which was not there then.
+        for (long free = BEGIN + 1104; free <= BEGIN + 1320; free += 8) {
             assertEquals("range", seqcolAtEdge(parts, input, reference, 1, free, free + " bytes free"));
         }
-        assertEquals("range", seqcolAtEdge(parts, input, reference, 1, 0, "0 bytes free"));
+        assertEquals("refused", seqcolAtEdge(parts, input, reference, 1, 0, "0 bytes free"));
         assertEquals("same", seqcolAtEdge(parts, input, reference, 1, 1 << 18, "256 KiB free"));
     }
 
@@ -2330,13 +2344,10 @@ class FhCoreTest {
         String reference = FhCore.load().engine().seqcol(input);
         assertEquals("not-utf8", readJson(reference).get("status").asText());
         List<byte[]> parts = List.of(first, second);
-        int same = 0;
-        for (long free = 1024; free <= 1480; free += 8) {
-            if (seqcolAtEdge(parts, input, reference, 1, free, free + " bytes free").equals("same")) {
-                same++;
-            }
+        // Past the room a call begins with, which was not there then.
+        for (long free = BEGIN + 1024; free <= BEGIN + 1480; free += 8) {
+            assertNotEquals("refused", seqcolAtEdge(parts, input, reference, 1, free, free + " bytes free"));
         }
-        assertTrue(same > 0);
         assertEquals("same", seqcolAtEdge(parts, input, reference, 1, 1 << 16, "64 KiB free"));
     }
 
@@ -2354,15 +2365,17 @@ class FhCoreTest {
             for (int chunk : new int[] {65536, 65400}) {
                 int feeds = (input.length + chunk - 1) / chunk;
                 for (int at : java.util.stream.IntStream.of(0, 1, feeds - 1).distinct().filter(a -> a < feeds).toArray()) {
-                    for (long free : new long[] {0, 16, 32, 48, 64, 128, 192, 256, 4096, 1 << 16, (1 << 18) - 64, 1 << 18, 1 << 22}) {
+                    for (long free : new long[] {0, BEGIN, BEGIN + 16, BEGIN + 32, BEGIN + 48, BEGIN + 64, BEGIN + 128,
+                        BEGIN + 256, 1 << 16, (1 << 18) - 64, 1 << 18, 1 << 22}) {
                         String label = "name " + nameLength + ", chunk " + chunk + ", feed " + at + ", " + free + " bytes free";
                         String outcome = seqcolAtEdge(piecesOf(input, chunk), input, reference, at, free, label);
+                        assertEquals(free == 0, outcome.equals("refused"), label);
                         if (outcome.equals("same")) {
                             same++;
-                        } else {
+                        } else if (outcome.equals("range")) {
                             range++;
                         }
-                        if (at == 0 && free <= 64 && nameLength == 65535) {
+                        if (at == 0 && free >= BEGIN && free <= BEGIN + 64 && nameLength == 65535) {
                             assertEquals("range", outcome, label); // the issue's shape
                             issue++;
                         }
@@ -3580,20 +3593,19 @@ class FhCoreTest {
     }
 
     /**
-     * A call that finds memory full and the module's 64 KiB emergency block spent by an earlier
-     * one is refused before it touches anything (specs/021 T088): {@code FH_E_RANGE}, its handle
-     * usable, and the same call gives its result once memory is free. Every export is covered
+     * A call that finds memory full is refused before it touches anything (specs/021 T088, T042):
+     * {@code FH_E_RANGE}, its handle usable, and the same call gives its result once memory is free. Every export is covered
      * under Node; here, those whose arguments need no copy into the full memory.
      */
     @Test
-    void aCallWithTheEmergencyBlockSpentIsRefusedAndWorksLater() throws Exception {
+    void aCallWithMemoryFullIsRefusedAndWorksLater() throws Exception {
         Assumptions.assumeTrue(RoomOracle.ON, "set -Dfhcore.oracleModule");
         byte[] file = corpus("valid/fasta-lf.fhr.fasta");
         byte[] none = {};
         String[] exports = {"fh_engine_info", "fh_stream_new", "fh_stream_finish", "fh_vital_stats_stream_new",
             "fh_migrate_stream_hash_end"};
         for (String export : exports) {
-            FhCore core = RoomOracle.core();
+            FhCore core = RoomOracle.sweepCore();
             int engine = core.raw("fh_engine_new", (Object) "{}".getBytes(StandardCharsets.UTF_8)).handle();
             Object[] args = {engine};
             if (export.equals("fh_stream_new")) {
@@ -3608,10 +3620,6 @@ class FhCoreTest {
                 args = new Object[] {stream};
             }
             RoomOracle.violations(core);
-            // Memory ends at the first block of an info call, which takes the emergency block.
-            RoomOracle.probe(core, 0);
-            assertEquals(0, core.raw("fh_engine_info", engine).rc(), export);
-            assertTrue(RoomOracle.probed(core), export);
             List<long[]> held = leaveOnly(core, 0);
             FhCore.Result refused = core.raw(export, args);
             assertEquals(4, refused.rc(), export + ": " + refused.json());
@@ -3620,7 +3628,6 @@ class FhCoreTest {
             for (long[] h : held) {
                 core.call("fh_free", h[0], h[1]);
             }
-            RoomOracle.probe(core, -1);
             FhCore.Result later = core.raw(export, args);
             assertEquals(0, later.rc(), export + ": " + later.json());
         }
