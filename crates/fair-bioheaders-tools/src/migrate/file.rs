@@ -1916,10 +1916,13 @@ pub(crate) mod tests_hook {
     /// thread (and of its commit). One change at a time: setting another
     /// before the first has happened is a mistake in the test.
     pub(crate) fn set(moment: Moment, input: &Path, what: Change) {
-        let waiting = NEXT.with(|n| n.replace(Some((moment, input.to_path_buf(), what))));
-        if let Some((_, input, _)) = waiting {
-            panic!("the change set for {input:?} has not happened");
-        }
+        NEXT.with(|n| {
+            let mut next = n.borrow_mut();
+            if let Some((_, input, _)) = next.as_ref() {
+                panic!("the change set for {input:?} has not happened");
+            }
+            *next = Some((moment, input.to_path_buf(), what));
+        });
     }
 
     /// Whether what was set has been done.

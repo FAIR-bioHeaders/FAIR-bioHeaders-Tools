@@ -2266,9 +2266,9 @@ fn a_test_change_is_for_one_input_and_is_not_replaced() {
         tests_hook::change_between_passes(&other, Vec::new());
     });
     assert!(second.is_err());
-    // The second took the first's place, and is used up here.
-    migrate(&other, "b.fa");
-    assert!(tests_hook::done());
+    // The first is still the one that waits.
+    assert!(!migrate(&other, "b.fa") && !tests_hook::done());
+    assert!(migrate(&one, "c.fa") && tests_hook::done());
 }
 
 #[path = "../../tests/file_safety_cases/mod.rs"]
