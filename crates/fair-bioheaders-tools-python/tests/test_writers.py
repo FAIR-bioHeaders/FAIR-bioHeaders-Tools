@@ -922,4 +922,4 @@ def test_error_kinds_match_across_forms(engine, tmp_path, sequence_form):
             )
     finally:
         ro.chmod(0o755)
-    assert "new.fa" in str(raised.value) and "fhstrip.tmp" not in str(raised.value)
+    assert "new.fa" in str(raised.value) and ".fhstrip" not in str(raised.value)

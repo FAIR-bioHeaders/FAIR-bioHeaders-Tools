@@ -514,6 +514,14 @@ impl Temporary {
     /// `target` (its links already followed) with exclusive create, in at
     /// most 16 attempts. The error comes with the path it is about.
     fn create(profile: Profile, target: PathBuf) -> Result<Temporary, (PathBuf, std::io::Error)> {
+        Temporary::create_named(profile, target, random_suffix)
+    }
+
+    fn create_named(
+        profile: Profile,
+        target: PathBuf,
+        suffix: impl Fn(u32) -> String,
+    ) -> Result<Temporary, (PathBuf, std::io::Error)> {
         let directory = match target.parent() {
             Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
             _ => PathBuf::from("."),
@@ -524,7 +532,7 @@ impl Temporary {
             let mut temporary_name = OsString::from(".");
             temporary_name.push(&name);
             temporary_name.push(profile.mark());
-            temporary_name.push(random_suffix(attempt));
+            temporary_name.push(suffix(attempt));
             let path = directory.join(temporary_name);
             match OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(file) => {
@@ -655,7 +663,12 @@ impl Destination {
         }
         // A regular or missing target: a symbolic link, even a dangling one,
         // is kept, and the file it names is what gets replaced.
-        let target = follow_links(output)?;
+        let target = follow_links(output).map_err(|_| {
+            std::io::Error::other(format!(
+                "too many levels of symbolic links: {}",
+                output.display()
+            ))
+        })?;
         let existing = stat(&target)?;
         if existing.as_ref().is_some_and(|m| !m.is_file()) {
             return Ok(Destination::Through(target));
@@ -678,7 +691,7 @@ impl Destination {
             Ok(temporary) => {
                 temporary
                     .copy_permissions(existing.as_ref())
-                    .map_err(|e| EngineError::io_at(&target, &e))?;
+                    .map_err(|e| EngineError::io(&e))?;
                 Ok(Opened::Replacing(temporary))
             }
             // The directory is not writable, but the existing output may be.
@@ -692,8 +705,19 @@ impl Destination {
                     .map(Opened::InPlace)
                     .map_err(|e| EngineError::io_at(&target, &e))
             }
-            // The output is what the caller asked for, not the temporary file.
-            Err((_, e)) => Err(EngineError::io_at(&target, &e)),
+            // The output is what the caller asked for, not the temporary
+            // file. In the message only, as released: a path and an error
+            // number of their own would change Python's exception (FR-029).
+            Err((_, e)) => {
+                let why = match e.kind() {
+                    std::io::ErrorKind::AlreadyExists => {
+                        "no free name for the temporary file beside it".to_owned()
+                    }
+                    _ => e.to_string(),
+                };
+                let named = format!("{}: {why}", target.display());
+                Err(EngineError::io(&std::io::Error::new(e.kind(), named)))
+            }
         }
     }
 }
@@ -895,6 +919,60 @@ mod tests {
 
     fn code(r: Result<(), MigrateError>) -> Option<UsageCode> {
         r.err().and_then(|e| e.usage_code())
+    }
+
+    #[test]
+    fn a_taken_temporary_name_is_tried_sixteen_times() {
+        let dir = scratch("sixteen");
+        for profile in [Profile::ReplaceOnly, Profile::ReplaceOrInPlace] {
+            let taken = dir.join(format!(".out.fa{}aaaaaa", profile.mark()));
+            std::fs::write(&taken, b"kept").unwrap();
+            let asked = std::cell::Cell::new(0);
+            let name = |free_at: u32| {
+                asked.set(0);
+                let asked = &asked;
+                Temporary::create_named(profile, dir.join("out.fa"), move |attempt| {
+                    asked.set(asked.get() + 1);
+                    if attempt == free_at {
+                        "bbbbbb"
+                    } else {
+                        "aaaaaa"
+                    }
+                    .to_owned()
+                })
+            };
+            let (path, e) = name(16).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!((path, asked.get()), (taken.clone(), 16));
+            let last = name(15).unwrap();
+            assert_eq!(asked.get(), 16);
+            drop(last);
+            // Only its own file is ever deleted.
+            assert_eq!(std::fs::read(&taken).unwrap(), b"kept");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// As released: the output in the message, and no path or error number
+    /// of their own (Python's exception class depends on them).
+    #[test]
+    fn a_strip_output_in_a_missing_directory_keeps_its_released_error() {
+        let dir = scratch("released");
+        let output = dir.join("missing").join("out.fa");
+        let to = Destination::of::<crate::strip::StripError>(&output, |_, _| Ok(())).unwrap();
+        let Err(EngineError::Io {
+            message,
+            os_error,
+            path,
+            ..
+        }) = to.open().map(|_| ())
+        else {
+            panic!("not an I/O error")
+        };
+        assert!(message.contains(&output.display().to_string()), "{message}");
+        assert!(os_error.is_none() && path.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1289,7 +1367,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Review thread #380 (paths.rs:165): two distinct names that are not
+    /// Review thread #380 (`fold_invalid`): two distinct names that are not
     /// UTF-8 were folded through U+FFFD and reported as the same file.
     #[cfg(unix)]
     #[test]

@@ -1135,8 +1135,14 @@ impl Engine {
         let temporary = match output.open()? {
             // Neither is all-or-nothing: a rejection leaves the bytes
             // written, counted in written_bytes.
-            Opened::Through(file) | Opened::InPlace(file) => {
+            Opened::Through(file) => {
                 return self.strip_reader(container, reader, std::io::BufWriter::new(file));
+            }
+            Opened::InPlace(file) => {
+                let writer = std::io::BufWriter::new(&file);
+                let summary = self.strip_reader(container, reader, writer)?;
+                file.sync_all()?;
+                return Ok(summary);
             }
             Opened::Replacing(temporary) => temporary,
         };
