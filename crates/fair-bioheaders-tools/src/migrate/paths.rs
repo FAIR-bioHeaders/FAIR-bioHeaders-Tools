@@ -181,7 +181,8 @@ fn descriptor_entry(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    let number = name.bytes().all(|b| b.is_ascii_digit());
+    // As `descriptor_number`: ASCII digits, at most `u32::MAX`.
+    let number = name.bytes().all(|b| b.is_ascii_digit()) && name.parse::<u32>().is_ok();
     if !number && !matches!(name, "stdin" | "stdout" | "stderr") {
         return false;
     }
@@ -946,9 +947,14 @@ mod tests {
             assert_eq!(e.usage_code(), Some(UsageCode::BadOptions), "{e}");
         }
         // Names that only look like descriptors stay ordinary paths.
-        for name in ["3", "stdout", "fd"] {
+        for path in [
+            dir.join("3"),
+            dir.join("stdout"),
+            dir.join("fd"),
+            PathBuf::from("/dev/fd/99999999999"),
+        ] {
             let mut paths = MigratePaths::new(dir.join("in.fa"));
-            paths.report = Some(dir.join(name));
+            paths.report = Some(path);
             check_paths(&paths).unwrap();
         }
     }
