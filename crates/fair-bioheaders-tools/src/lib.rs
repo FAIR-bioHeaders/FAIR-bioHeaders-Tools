@@ -38,6 +38,7 @@ pub mod export;
 pub mod family;
 pub mod fhgm;
 pub mod framing;
+mod fsafe;
 pub mod gzip;
 pub mod header_report;
 mod html_entities;

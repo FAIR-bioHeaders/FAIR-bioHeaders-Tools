@@ -182,11 +182,11 @@ lines in its description.
 
 ## Phase 16: User Story 3 — PR-16 one engine writer, two profiles (bug hunt)
 
-- [ ] T059 [US3] Move `crates/fair-bioheaders-tools/src/migrate/paths.rs` to `crates/fair-bioheaders-tools/src/fsafe.rs` with `Profile::{ReplaceOnly, ReplaceOrInPlace}`, keeping the `migrate` re-exports
-- [ ] T060 [US3] Route strip (`crates/fair-bioheaders-tools/src/strip.rs:1160-1197`) and combine (`crates/fair-bioheaders-tools/src/combine.rs:1833-1862`) through `fsafe` with `ReplaceOrInPlace`; delete `temporary_beside` (`strip.rs:1334`)
-- [ ] T061 [US3] Mask copied mode bits with `0o777` and never copy the Windows read-only attribute to the temporary file (F1 engine: `strip.rs:1178`, `combine.rs:1853`); temporary names `.NAME.fhstrip-XXXXXX` from `[a-z0-9]`, NAME cut to 64 characters and 128 bytes, at most 16 attempts (F7, FS-5)
-- [ ] T061a [US3] Resolve strip and combine's output links as `check_paths` does, up to 40 in a row (F16)
-- [ ] T062 [US3] Empty `expected-fail.json` for Unix; CHANGELOG line for F1 (strip, combine)
+- [X] T059 [US3] Move `crates/fair-bioheaders-tools/src/migrate/paths.rs` to `crates/fair-bioheaders-tools/src/fsafe.rs` with `Profile::{ReplaceOnly, ReplaceOrInPlace}`, keeping the `migrate` re-exports
+- [X] T060 [US3] Route strip (`crates/fair-bioheaders-tools/src/strip.rs:1160-1197`) and combine (`crates/fair-bioheaders-tools/src/combine.rs:1833-1862`) through `fsafe` with `ReplaceOrInPlace`; delete `temporary_beside` (`strip.rs:1334`)
+- [X] T061 [US3] Mask copied mode bits with `0o777` and never copy the Windows read-only attribute to the temporary file (F1 engine: `strip.rs:1178`, `combine.rs:1853`); temporary names `.NAME.fhstrip-XXXXXX` from `[a-z0-9]`, NAME cut to 64 characters and 128 bytes, at most 16 attempts (F7, FS-5)
+- [X] T061a [US3] Resolve strip and combine's output links as `check_paths` does, up to 40 in a row (F16)
+- [X] T062 [US3] Empty `expected-fail.json` for Unix; CHANGELOG line for F1 (strip, combine)
 - [ ] T063 [US6] Bug-hunt review against released strip/combine behaviour (FR-029): the existing `tests/combine.rs`, strip tests and the case set must pass unchanged
 
 ---

@@ -1330,10 +1330,7 @@ fn combine_file_review_rules() {
         std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(rc, FH_E_IO);
         // The error names the output, not the temporary file.
-        assert!(
-            msg.contains("new.fa") && !msg.contains("fhstrip.tmp"),
-            "{msg}"
-        );
+        assert!(msg.contains("new.fa") && !msg.contains(".fhstrip"), "{msg}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
     unsafe { fh_engine_free(e) };

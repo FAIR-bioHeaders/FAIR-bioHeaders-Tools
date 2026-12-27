@@ -34,12 +34,13 @@
 use super::style;
 use super::{
     CallSteps, Change, ChangeKind, Compression, Ledger, MigrateError, MigrateOptions, MigratePaths,
-    MigrateStatus, Migration, Prepared, UsageCode, every_step, paths,
+    MigrateStatus, Migration, Prepared, UsageCode, every_step,
 };
 use crate::combine::{self, CombineError, CombineStream, FirstPass, Restamp};
 use crate::diagnostics::Code;
 use crate::engine::{Container, Engine, EngineError, LimitKind, Operation, Progress, VerifyError};
 use crate::framing::Kind;
+use crate::fsafe;
 use crate::report::{Diagnostic, Layer, LayerStatus, Report, Severity};
 use crate::room_mark::TryGrow;
 use crate::strip::{StripError, StripPump};
@@ -1553,7 +1554,7 @@ struct Pending {
     output: super::AtomicOutput,
     target: std::path::PathBuf,
     /// The identity of the input as opened (Unix).
-    input: Option<paths::Identity>,
+    input: Option<fsafe::Identity>,
     /// The input as named, for the test hook.
     #[cfg(test)]
     named: std::path::PathBuf,
@@ -1589,9 +1590,9 @@ impl PathMigration {
 /// M13.1: the output target, as it is now, is not the input that was read.
 fn target_is_not_input(
     target: &std::path::Path,
-    input: Option<&paths::Identity>,
+    input: Option<&fsafe::Identity>,
 ) -> Result<(), MigrateError> {
-    if input.is_some() && paths::path_identity(target).as_ref() == input {
+    if input.is_some() && fsafe::path_identity(target).as_ref() == input {
         return Err(MigrateError::usage(
             UsageCode::SameFile,
             None,
@@ -1719,7 +1720,7 @@ impl Engine {
                 }
                 _ => {}
             }
-            let seen = paths::check_paths_identity(paths)?;
+            let seen = fsafe::check_paths_identity(paths)?;
             #[cfg(test)]
             tests_hook::at(
                 tests_hook::Moment::AfterCheck,
@@ -1747,7 +1748,7 @@ impl Engine {
             kind(&std::fs::metadata(input).map_err(unreadable)?)?;
             let mut file = std::fs::File::open(input).map_err(unreadable)?;
             kind(&file.metadata().map_err(unreadable)?)?;
-            let opened = paths::opened_identity(&file);
+            let opened = fsafe::opened_identity(&file);
             if seen.is_some() && opened != seen {
                 return Err(MigrateError::usage(
                     UsageCode::SameFile,
@@ -1778,7 +1779,7 @@ impl Engine {
             };
             // The input path now names another file (replaced by a rename):
             // the input changed (M12), whatever the handle still reads.
-            if opened.is_some() && paths::path_identity(input) != opened {
+            if opened.is_some() && fsafe::path_identity(input) != opened {
                 let Phase::Writing(_, decided) =
                     std::mem::replace(&mut core.phase, Phase::Finished)
                 else {
@@ -1813,7 +1814,7 @@ impl Engine {
             output.write_all(&piece)?;
             if migration.status == MigrateStatus::Migrated
                 && opened.is_some()
-                && paths::path_identity(input) != opened
+                && fsafe::path_identity(input) != opened
             {
                 migration = input_changed(migration);
             }

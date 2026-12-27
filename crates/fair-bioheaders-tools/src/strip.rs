@@ -61,11 +61,12 @@ use crate::Container;
 use crate::diagnostics::Code;
 use crate::engine::{Engine, EngineError, LimitKind};
 use crate::framing::{Framer, FramingError, Kind, Part};
+use crate::fsafe::{Destination, Opened, same_file};
 use crate::gzip;
 use crate::report::Diagnostic;
 use crate::room_mark::TryGrow;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Counters for one strip run. Payload bytes are the bytes WRITTEN (or, for
 /// the atomic path, returned): everything except the removed header lines.
@@ -1121,309 +1122,41 @@ impl Engine {
         if source.is_dir() {
             return Err(invalid(format!("input {} is a directory", input.display())));
         }
-        // A descriptor path (/dev/stdout, /dev/fd/N, /proc/self/fd/N) is
-        // written in place in append mode even when it resolves to a
-        // regular file (a redirected stream): replacing that file would drop
-        // what was already written to it and break `>>`.
-        if descriptor_path(output) {
-            if let Ok(meta) = std::fs::metadata(output) {
-                if same_file(input, &source, output, &meta) {
-                    return Err(invalid(format!(
-                        "output {} is the input file; it would be truncated before it is read",
-                        output.display()
-                    )));
-                }
-            }
-            let writer = open_descriptor(output).map_err(StripError::Engine)?;
-            let reader = std::fs::File::open(input).map_err(|e| EngineError::io_at(input, &e))?;
-            return self.strip_reader(container, reader, std::io::BufWriter::new(writer));
-        }
-        // Stat the path as given first, following links like open() does.
-        // An existing non-regular file (a device, FIFO or pipe, including
-        // "magic" links such as /dev/stdout or /proc/self/fd/N whose link
-        // text names no real path) is written through the original path.
-        match std::fs::metadata(output) {
-            Ok(meta) => {
-                if same_file(input, &source, output, &meta) {
-                    return Err(invalid(format!(
-                        "output {} is the input file; it would be truncated before it is read",
-                        output.display()
-                    )));
-                }
-                if !meta.is_file() {
-                    let reader =
-                        std::fs::File::open(input).map_err(|e| EngineError::io_at(input, &e))?;
-                    let writer = std::fs::OpenOptions::new()
-                        .write(true)
-                        .open(output)
-                        .map_err(|e| EngineError::io_at(output, &e))?;
-                    return self.strip_reader(container, reader, std::io::BufWriter::new(writer));
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-        // A regular or missing target: follow a symbolic-link output (even a
-        // dangling one) to its final target, so the link is kept and its
-        // target is what gets replaced.
-        let resolved = resolve_symlinks(output)?;
-        let output = resolved.as_path();
-        let existing = match std::fs::metadata(output) {
-            Ok(meta) => Some(meta),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
-        };
-        if let Some(meta) = &existing {
-            if same_file(input, &source, output, meta) {
+        let output = Destination::of(output, |target, meta| {
+            if same_file(input, &source, target, meta) {
                 return Err(invalid(format!(
                     "output {} is the input file; it would be truncated before it is read",
-                    output.display()
+                    target.display()
                 )));
             }
-            if !meta.is_file() {
-                // A device or FIFO: written directly, like the reference.
-                let reader =
-                    std::fs::File::open(input).map_err(|e| EngineError::io_at(input, &e))?;
-                let writer = std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(output)
-                    .map_err(|e| EngineError::io_at(output, &e))?;
-                return self.strip_reader(container, reader, std::io::BufWriter::new(writer));
-            }
-        }
+            Ok(())
+        })?;
         let reader = std::fs::File::open(input).map_err(|e| EngineError::io_at(input, &e))?;
-        let (temporary, file) = match temporary_beside(output) {
-            Ok(created) => created,
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && existing.is_some() => {
-                // The directory is not writable but the existing output may
-                // be: write it in place. This one case is NOT all-or-nothing
-                // (a rejection leaves the bytes written, counted in
-                // written_bytes).
-                let writer = std::fs::OpenOptions::new()
-                    .write(true)
-                    .truncate(true)
-                    .open(output)
-                    .map_err(|e| EngineError::io_at(output, &e))?;
-                return self.strip_reader(container, reader, std::io::BufWriter::new(writer));
+        let temporary = match output.open()? {
+            // Neither is all-or-nothing: a rejection leaves the bytes
+            // written, counted in written_bytes.
+            Opened::Through(file) | Opened::InPlace(file) => {
+                return self.strip_reader(container, reader, std::io::BufWriter::new(file));
             }
-            Err(e) => return Err(e.into()),
+            Opened::Replacing(temporary) => temporary,
         };
-        let cleanup = Cleanup(Some(temporary.clone()));
-        if let Some(meta) = &existing {
-            file.set_permissions(meta.permissions())?;
-        }
-        let mut writer = std::io::BufWriter::new(file);
-        let result = self.strip_reader(container, reader, &mut writer);
-        let summary = match result {
-            Ok(summary) => summary,
-            Err(StripError::Framing { diagnostic, .. }) => {
-                return Err(StripError::Framing {
-                    diagnostic,
-                    written_bytes: 0,
-                });
+        let writer = std::io::BufWriter::new(temporary.file());
+        match self.strip_reader(container, reader, writer) {
+            Ok(summary) => {
+                temporary.commit().map_err(|(_, e)| e)?;
+                Ok(summary)
             }
-            Err(e) => return Err(e),
-        };
-        let file = writer.into_inner().map_err(|e| e.into_error())?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temporary, output)?;
-        cleanup.disarm();
-        Ok(summary)
-    }
-}
-
-/// The descriptor number `path` names on Unix: `/dev/stdout` (1),
-/// `/dev/stderr` (2), `/dev/fd/N` and `/proc/self/fd/N`; None otherwise.
-pub(crate) fn descriptor_number(path: &Path) -> Option<u32> {
-    if !cfg!(unix) {
-        return None;
-    }
-    let text = path.to_str()?;
-    match text {
-        "/dev/stdout" => return Some(1),
-        "/dev/stderr" => return Some(2),
-        _ => {}
-    }
-    let rest = text
-        .strip_prefix("/dev/fd/")
-        .or_else(|| text.strip_prefix("/proc/self/fd/"))?;
-    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    rest.parse().ok()
-}
-
-/// Whether `path` names an already-open descriptor or standard stream
-/// (`/dev/stdout`, `/dev/stderr`, `/dev/fd/N`, `/proc/self/fd/N`) on Unix.
-/// Such an output is never resolved and replaced, even when it is a
-/// redirected regular file (`cmd > file` or `cmd >> file`).
-///
-/// For a number other than standard output (1) or error (2) this holds only
-/// when the descriptor is a regular file, which is where a file position
-/// matters (and the write is refused, see [`open_descriptor`]); a pipe,
-/// terminal or device behind it is an ordinary non-regular output, written
-/// in place through the path.
-pub(crate) fn descriptor_path(path: &Path) -> bool {
-    match descriptor_number(path) {
-        Some(1 | 2) => true,
-        Some(_) => std::fs::metadata(path).is_ok_and(|m| m.is_file()),
-        None => false,
-    }
-}
-
-/// Open a [`descriptor_path`] for writing. Standard output (1) and
-/// standard error (2) are written through a duplicate of the process's own
-/// descriptor, so the bytes land at its current position with its flags
-/// (`>` and `>>` alike) and later writes to it continue after them. Any
-/// other descriptor naming a regular file is refused: duplicating an arbitrary descriptor number
-/// needs `unsafe` (forbidden in this crate), and reopening the path would
-/// give a new file position that the caller's descriptor does not see, so
-/// its next write would overwrite the output. Hosts pass a file object or
-/// the file's own path instead (the Python binding duplicates the
-/// descriptor itself).
-pub(crate) fn open_descriptor(path: &Path) -> Result<std::fs::File, EngineError> {
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsFd;
-        let dup = |r: std::io::Result<std::os::fd::OwnedFd>| {
-            r.map(std::fs::File::from)
-                .map_err(|e| EngineError::io_at(path, &e))
-        };
-        match descriptor_number(path) {
-            Some(1) => return dup(std::io::stdout().as_fd().try_clone_to_owned()),
-            Some(2) => return dup(std::io::stderr().as_fd().try_clone_to_owned()),
-            _ => {}
+            Err(StripError::Framing { diagnostic, .. }) => Err(StripError::Framing {
+                diagnostic,
+                written_bytes: 0,
+            }),
+            Err(e) => Err(e),
         }
     }
-    Err(EngineError::InvalidArgument {
-        message: format!(
-            "output {} names a descriptor other than standard output or error \
-             that is a regular file; the engine cannot write through it without \
-             losing its file position (give the file's own path, or a file object)",
-            path.display()
-        ),
-    })
-}
-
-/// `path` with every symbolic link in its final component followed, even
-/// when the last target does not exist yet (at most 40 links, like the
-/// kernel's limit), mirroring Python's `os.path.realpath` for that component.
-pub(crate) fn resolve_symlinks(path: &Path) -> std::io::Result<PathBuf> {
-    let mut current = path.to_path_buf();
-    for _ in 0..40 {
-        match std::fs::symlink_metadata(&current) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                let target = std::fs::read_link(&current)?;
-                current = match current.parent() {
-                    Some(parent) if target.is_relative() => parent.join(target),
-                    _ => target,
-                };
-            }
-            _ => return Ok(current),
-        }
-    }
-    Err(std::io::Error::other(format!(
-        "too many levels of symbolic links: {}",
-        path.display()
-    )))
 }
 
 fn invalid(message: String) -> StripError {
     StripError::Engine(EngineError::InvalidArgument { message })
-}
-
-/// Whether `output` names the same file as `input` (also through a hard or
-/// symbolic link). Unix compares device and inode. Elsewhere the canonical
-/// paths are compared, and, for hard links that canonicalization cannot see,
-/// size and timestamps (a false match refuses a distinct file, never the
-/// reverse).
-pub(crate) fn same_file(
-    input: &Path,
-    a: &std::fs::Metadata,
-    output: &Path,
-    b: &std::fs::Metadata,
-) -> bool {
-    #[cfg(unix)]
-    {
-        let _ = (input, output);
-        use std::os::unix::fs::MetadataExt;
-        a.dev() == b.dev() && a.ino() == b.ino()
-    }
-    #[cfg(not(unix))]
-    {
-        if let (Ok(x), Ok(y)) = (input.canonicalize(), output.canonicalize()) {
-            if x == y {
-                return true;
-            }
-        }
-        a.is_file()
-            && b.is_file()
-            && a.len() == b.len()
-            && a.modified().ok() == b.modified().ok()
-            && a.created().ok() == b.created().ok()
-    }
-}
-
-/// A new, exclusively created temporary file in `output`'s directory.
-pub(crate) fn temporary_beside(output: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let directory = match output.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
-    // Keep the temporary name well inside NAME_MAX (255 bytes) whatever the
-    // output's name: at most 64 characters of it (up to 256 bytes of UTF-8 is
-    // too much, so also cap the bytes at a character boundary).
-    let full = output
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "output".into());
-    let mut name = String::new();
-    for ch in full.chars().take(64) {
-        if name.len() + ch.len_utf8() > 128 {
-            break;
-        }
-        name.push(ch);
-    }
-    loop {
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = directory.join(format!(".{name}.{}.{n}.fhstrip.tmp", std::process::id()));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(file) => return Ok((path, file)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            // Name the output (what the caller asked for), not the
-            // temporary file; the kind is kept for the callers' fallbacks.
-            Err(e) => {
-                return Err(std::io::Error::new(
-                    e.kind(),
-                    format!("{}: {e}", output.display()),
-                ));
-            }
-        }
-    }
-}
-
-/// Removes the temporary file unless disarmed (also on panic unwinding).
-pub(crate) struct Cleanup(pub(crate) Option<PathBuf>);
-
-impl Cleanup {
-    pub(crate) fn disarm(mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
-            let _ = std::fs::remove_file(path);
-        }
-    }
 }
 
 /// A push-mode strip: [`Engine::strip_reader`] for callers that hold chunks

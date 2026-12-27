@@ -2,13 +2,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The named paths of one call and their checks, and the atomic output
-//! file (specs/020 contracts/migrate.md M1, M10.6, M13.1).
+//! Every file the engine writes by path (specs/021
+//! contracts/host-file-safety.md), in two profiles: [`Profile::ReplaceOnly`]
+//! for `migrate` (the named paths of one call and their checks, and the
+//! atomic output file: specs/020 contracts/migrate.md M1, M10.6, M13.1), and
+//! [`Profile::ReplaceOrInPlace`] for strip and combine ([`Destination`]).
 
-use super::{MigrateError, UsageCode};
 use crate::engine::EngineError;
+use crate::migrate::{MigrateError, UsageCode};
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -142,14 +145,14 @@ const MAX_LINKS: usize = 40;
 
 /// `path` with its final component's symbolic links resolved, even a
 /// dangling one (it names the file that writing would create). More than
-/// [`MAX_LINKS`] links in a row (a loop) is an I/O error.
-fn resolve_final(path: &Path) -> Result<PathBuf, MigrateError> {
+/// [`MAX_LINKS`] links in a row (a loop) is an error (FS-1).
+fn follow_links(path: &Path) -> std::io::Result<PathBuf> {
     let mut at = path.to_path_buf();
     for _ in 0..=MAX_LINKS {
         match std::fs::symlink_metadata(&at) {
             Ok(m) if m.file_type().is_symlink() => match std::fs::read_link(&at) {
-                Ok(target) if target.is_absolute() => at = target,
                 Ok(target) => {
+                    // An absolute target replaces the whole path.
                     at = at
                         .parent()
                         .map_or_else(|| target.clone(), |p| p.join(&target));
@@ -159,12 +162,85 @@ fn resolve_final(path: &Path) -> Result<PathBuf, MigrateError> {
             _ => return Ok(at),
         }
     }
-    Err(io(
-        path,
-        &std::io::Error::other(format!(
-            "more than {MAX_LINKS} symbolic links in a row (a link loop)"
-        )),
-    ))
+    Err(std::io::Error::other(format!(
+        "more than {MAX_LINKS} symbolic links in a row (a link loop)"
+    )))
+}
+
+fn resolve_final(path: &Path) -> Result<PathBuf, MigrateError> {
+    follow_links(path).map_err(|e| io(path, &e))
+}
+
+/// The descriptor number `path` names on Unix: `/dev/stdout` (1),
+/// `/dev/stderr` (2), `/dev/fd/N` and `/proc/self/fd/N`; None otherwise.
+fn descriptor_number(path: &Path) -> Option<u32> {
+    if !cfg!(unix) {
+        return None;
+    }
+    let text = path.to_str()?;
+    match text {
+        "/dev/stdout" => return Some(1),
+        "/dev/stderr" => return Some(2),
+        _ => {}
+    }
+    let rest = text
+        .strip_prefix("/dev/fd/")
+        .or_else(|| text.strip_prefix("/proc/self/fd/"))?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse().ok()
+}
+
+/// Whether `path` names an already-open descriptor or standard stream
+/// (`/dev/stdout`, `/dev/stderr`, `/dev/fd/N`, `/proc/self/fd/N`) on Unix.
+/// Such an output is never resolved and replaced, even when it is a
+/// redirected regular file (`cmd > file` or `cmd >> file`).
+///
+/// For a number other than standard output (1) or error (2) this holds only
+/// when the descriptor is a regular file, which is where a file position
+/// matters (and the write is refused, see [`open_descriptor`]); a pipe,
+/// terminal or device behind it is an ordinary non-regular output, written
+/// in place through the path.
+pub(crate) fn descriptor_path(path: &Path) -> bool {
+    match descriptor_number(path) {
+        Some(1 | 2) => true,
+        Some(_) => std::fs::metadata(path).is_ok_and(|m| m.is_file()),
+        None => false,
+    }
+}
+
+/// Open a [`descriptor_path`] for writing. Standard output (1) and
+/// standard error (2) are written through a duplicate of the process's own
+/// descriptor, so the bytes land at its current position with its flags
+/// (`>` and `>>` alike) and later writes to it continue after them. Any
+/// other descriptor naming a regular file is refused: duplicating an arbitrary descriptor number
+/// needs `unsafe` (forbidden in this crate), and reopening the path would
+/// give a new file position that the caller's descriptor does not see, so
+/// its next write would overwrite the output. Hosts pass a file object or
+/// the file's own path instead (the Python binding duplicates the
+/// descriptor itself).
+fn open_descriptor(path: &Path) -> Result<File, EngineError> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        let dup = |r: std::io::Result<std::os::fd::OwnedFd>| {
+            r.map(File::from).map_err(|e| EngineError::io_at(path, &e))
+        };
+        match descriptor_number(path) {
+            Some(1) => return dup(std::io::stdout().as_fd().try_clone_to_owned()),
+            Some(2) => return dup(std::io::stderr().as_fd().try_clone_to_owned()),
+            _ => {}
+        }
+    }
+    Err(EngineError::InvalidArgument {
+        message: format!(
+            "output {} names a descriptor other than standard output or error \
+             that is a regular file; the engine cannot write through it without \
+             losing its file position (give the file's own path, or a file object)",
+            path.display()
+        ),
+    })
 }
 
 /// Whether `path` itself, before any link in its final component is followed,
@@ -172,7 +248,7 @@ fn resolve_final(path: &Path) -> Result<PathBuf, MigrateError> {
 /// links are resolved, so every spelling counts: a relative path, a linked
 /// directory, `/dev//fd/N`, `/proc/PID/fd/N`.
 fn descriptor_entry(path: &Path) -> bool {
-    if crate::strip::descriptor_number(path).is_some() {
+    if descriptor_number(path).is_some() {
         return true;
     }
     if !cfg!(unix) {
@@ -401,6 +477,254 @@ fn check_paths_unguarded(paths: &MigratePaths) -> Result<Option<Identity>, Migra
     Ok(if cfg!(unix) { input } else { None })
 }
 
+/// How a writer treats its output (FS-0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Profile {
+    /// `migrate`: a regular file or a new path, always through a temporary
+    /// file.
+    ReplaceOnly,
+    /// Strip and combine: a descriptor, a device or a FIFO is written
+    /// through, and a file whose directory takes no new file is written in
+    /// place.
+    ReplaceOrInPlace,
+}
+
+impl Profile {
+    fn mark(self) -> &'static str {
+        match self {
+            Profile::ReplaceOnly => ".fhmigrate-",
+            Profile::ReplaceOrInPlace => ".fhstrip-",
+        }
+    }
+}
+
+/// The new file beside a target that replaces it (FS-5, FS-6). Dropped
+/// without [`Temporary::commit`], it is deleted (also when unwinding).
+#[derive(Debug)]
+pub(crate) struct Temporary {
+    /// Empty once renamed.
+    path: PathBuf,
+    target: PathBuf,
+    /// `None` once a write has failed.
+    file: Option<File>,
+}
+
+impl Temporary {
+    /// Create `.NAME.fhmigrate-XXXXXX` or `.NAME.fhstrip-XXXXXX` beside
+    /// `target` (its links already followed) with exclusive create, in at
+    /// most 16 attempts. The error comes with the path it is about.
+    fn create(profile: Profile, target: PathBuf) -> Result<Temporary, (PathBuf, std::io::Error)> {
+        let directory = match target.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        let name = cut(target.file_name().unwrap_or("output".as_ref()));
+        let mut last_error = None;
+        for attempt in 0..16 {
+            let mut temporary_name = OsString::from(".");
+            temporary_name.push(&name);
+            temporary_name.push(profile.mark());
+            temporary_name.push(random_suffix(attempt));
+            let path = directory.join(temporary_name);
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(file) => {
+                    return Ok(Temporary {
+                        path,
+                        target,
+                        file: Some(file),
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    last_error = Some((path, e));
+                }
+                Err(e) => return Err((path, e)),
+            }
+        }
+        Err(last_error.expect("sixteen attempts"))
+    }
+
+    /// Give the file the permission bits of the target it replaces.
+    fn copy_permissions(&self, existing: Option<&Metadata>) -> std::io::Result<()> {
+        match (&self.file, existing) {
+            (Some(file), Some(target)) => copy_permissions(file, target),
+            _ => Ok(()),
+        }
+    }
+
+    /// The open file, for a writer that stops at the first failed write.
+    pub(crate) fn file(&self) -> &File {
+        self.file.as_ref().expect("open until it is committed")
+    }
+
+    /// Sync the file, rename it over the target, then sync the directory
+    /// (Unix). On a failure the temporary file is deleted and the target is
+    /// left as it was.
+    pub(crate) fn commit(mut self) -> Result<(), (PathBuf, std::io::Error)> {
+        if let Some(mut file) = self.file.take() {
+            file.flush().map_err(|e| (self.path.clone(), e))?;
+            file.sync_all().map_err(|e| (self.path.clone(), e))?;
+        }
+        std::fs::rename(&self.path, &self.target).map_err(|e| (self.target.clone(), e))?;
+        self.path = PathBuf::new();
+        #[cfg(unix)]
+        if let Some(directory) = self.target.parent() {
+            let directory = if directory.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                directory
+            };
+            // The rename is done and the target is the new file: a
+            // directory that cannot be opened or synced (some file systems
+            // refuse `fsync` on a directory) only weakens durability over a
+            // power loss, so it is not an error of the commit (M13.1: "where
+            // the platform allows it").
+            if let Ok(d) = File::open(directory) {
+                let _ = d.sync_all();
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        if !self.path.as_os_str().is_empty() {
+            drop(self.file.take());
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Where strip and combine write ([`Profile::ReplaceOrInPlace`]), decided
+/// before anything is read or created.
+pub(crate) enum Destination {
+    /// Standard output or error, through a duplicate of the descriptor.
+    Descriptor(File),
+    /// An existing non-regular file (a device or FIFO), written through.
+    Through(PathBuf),
+    /// A regular or missing file (symbolic links followed), replaced.
+    Replace {
+        target: PathBuf,
+        existing: Option<Metadata>,
+    },
+}
+
+/// A [`Destination`] open for writing.
+pub(crate) enum Opened {
+    /// A descriptor, a device or a FIFO.
+    Through(File),
+    /// The existing file itself, because its directory takes no new file.
+    /// Not all-or-nothing.
+    InPlace(File),
+    /// Written beside the target, which only a commit replaces.
+    Replacing(Temporary),
+}
+
+impl Destination {
+    /// What `output` names. `refuse` is asked about every existing file that
+    /// would be written, and refuses one that is an input.
+    pub(crate) fn of<E: From<EngineError> + From<std::io::Error>>(
+        output: &Path,
+        refuse: impl Fn(&Path, &Metadata) -> Result<(), E>,
+    ) -> Result<Destination, E> {
+        let stat = |path: &Path| match std::fs::metadata(path) {
+            Ok(meta) => {
+                refuse(path, &meta)?;
+                Ok(Some(meta))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            // Not statable for another reason (permissions, or a Windows
+            // device name such as NUL): report it rather than guess.
+            Err(e) => Err(E::from(e)),
+        };
+        // A descriptor path (/dev/stdout, /dev/fd/N, /proc/self/fd/N) is
+        // written through even when it is a regular file (a redirected
+        // stream): replacing that file would drop what was already written
+        // to it and break `>>`.
+        if descriptor_path(output) {
+            if let Ok(meta) = std::fs::metadata(output) {
+                refuse(output, &meta)?;
+            }
+            return Ok(Destination::Descriptor(open_descriptor(output)?));
+        }
+        // The path as given first, following links like open() does: "magic"
+        // links (/proc/self/fd/N of a pipe) have a text that names no real
+        // path, so a non-regular file is written through the original path.
+        if stat(output)?.is_some_and(|m| !m.is_file()) {
+            return Ok(Destination::Through(output.to_path_buf()));
+        }
+        // A regular or missing target: a symbolic link, even a dangling one,
+        // is kept, and the file it names is what gets replaced.
+        let target = follow_links(output)?;
+        let existing = stat(&target)?;
+        if existing.as_ref().is_some_and(|m| !m.is_file()) {
+            return Ok(Destination::Through(target));
+        }
+        Ok(Destination::Replace { target, existing })
+    }
+
+    pub(crate) fn open(self) -> Result<Opened, EngineError> {
+        let (target, existing) = match self {
+            Destination::Descriptor(file) => return Ok(Opened::Through(file)),
+            Destination::Through(path) => {
+                let file = OpenOptions::new().write(true).open(&path);
+                return file
+                    .map(Opened::Through)
+                    .map_err(|e| EngineError::io_at(&path, &e));
+            }
+            Destination::Replace { target, existing } => (target, existing),
+        };
+        match Temporary::create(Profile::ReplaceOrInPlace, target.clone()) {
+            Ok(temporary) => {
+                temporary
+                    .copy_permissions(existing.as_ref())
+                    .map_err(|e| EngineError::io_at(&target, &e))?;
+                Ok(Opened::Replacing(temporary))
+            }
+            // The directory is not writable, but the existing output may be.
+            Err((_, e))
+                if e.kind() == std::io::ErrorKind::PermissionDenied && existing.is_some() =>
+            {
+                OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .open(&target)
+                    .map(Opened::InPlace)
+                    .map_err(|e| EngineError::io_at(&target, &e))
+            }
+            // The output is what the caller asked for, not the temporary file.
+            Err((_, e)) => Err(EngineError::io_at(&target, &e)),
+        }
+    }
+}
+
+/// Whether `output` names the same file as `input` (also through a hard or
+/// symbolic link). Unix compares device and inode. Elsewhere the canonical
+/// paths are compared, and, for hard links that canonicalization cannot see,
+/// size and timestamps (a false match refuses a distinct file, never the
+/// reverse).
+pub(crate) fn same_file(input: &Path, a: &Metadata, output: &Path, b: &Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        let _ = (input, output);
+        use std::os::unix::fs::MetadataExt;
+        a.dev() == b.dev() && a.ino() == b.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        if let (Ok(x), Ok(y)) = (input.canonicalize(), output.canonicalize()) {
+            if x == y {
+                return true;
+            }
+        }
+        a.is_file()
+            && b.is_file()
+            && a.len() == b.len()
+            && a.modified().ok() == b.modified().ok()
+            && a.created().ok() == b.created().ok()
+    }
+}
+
 /// A file written beside its target and renamed into place (M10.6). Dropped
 /// without [`AtomicOutput::commit`], its temporary file is deleted.
 ///
@@ -417,10 +741,7 @@ fn check_paths_unguarded(paths: &MigratePaths) -> Result<Option<Identity>, Migra
 /// and the target is left as it was.
 #[derive(Debug)]
 pub struct AtomicOutput {
-    temporary: PathBuf,
-    target: PathBuf,
-    /// `None` once a write has failed.
-    file: Option<File>,
+    temporary: Temporary,
 }
 
 fn write_failed() -> MigrateError {
@@ -490,56 +811,25 @@ impl AtomicOutput {
                 format!("the output {} is not a regular file", target.display()),
             ));
         }
-        let Some(name) = resolved.file_name() else {
+        if resolved.file_name().is_none() {
             return Err(MigrateError::usage(
                 UsageCode::BadOptions,
                 None,
                 format!("the output {} names no file", resolved.display()),
             ));
-        };
-        let directory = match resolved.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-            _ => PathBuf::from("."),
-        };
-        let mut last_error = None;
-        for attempt in 0..16 {
-            let mut temporary_name = OsString::from(".");
-            temporary_name.push(cut(name));
-            temporary_name.push(".fhmigrate-");
-            temporary_name.push(random_suffix(attempt));
-            let temporary = directory.join(temporary_name);
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)
-            {
-                Ok(file) => {
-                    if let Some(m) = &existing {
-                        if let Err(e) = copy_permissions(&file, m) {
-                            let _ = std::fs::remove_file(&temporary);
-                            return Err(io(&temporary, &e));
-                        }
-                    }
-                    return Ok(AtomicOutput {
-                        temporary,
-                        target: resolved,
-                        file: Some(file),
-                    });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    last_error = Some((temporary, e))
-                }
-                Err(e) => return Err(io(&temporary, &e)),
-            }
         }
-        let (path, e) = last_error.expect("sixteen attempts");
-        Err(io(&path, &e))
+        let temporary =
+            Temporary::create(Profile::ReplaceOnly, resolved).map_err(|(path, e)| io(&path, &e))?;
+        temporary
+            .copy_permissions(existing.as_ref())
+            .map_err(|e| io(&temporary.path, &e))?;
+        Ok(AtomicOutput { temporary })
     }
 
     /// The temporary file's path (beside the target).
     #[cfg(test)]
     pub(crate) fn temporary_path(&self) -> &Path {
-        &self.temporary
+        &self.temporary.path
     }
 
     /// Append `bytes` to the temporary file. A write that fails may have
@@ -549,9 +839,10 @@ impl AtomicOutput {
     pub fn write_all(&mut self, bytes: &[u8]) -> Result<(), MigrateError> {
         crate::engine::guard(|| {
             // Kept only when the write succeeds.
-            let mut file = self.file.take().ok_or_else(write_failed)?;
-            file.write_all(bytes).map_err(|e| io(&self.temporary, &e))?;
-            self.file = Some(file);
+            let mut file = self.temporary.file.take().ok_or_else(write_failed)?;
+            file.write_all(bytes)
+                .map_err(|e| io(&self.temporary.path, &e))?;
+            self.temporary.file = Some(file);
             Ok(())
         })
     }
@@ -561,51 +852,21 @@ impl AtomicOutput {
     /// target is left as it was. Runs under the engine's panic guard
     /// (M13.1).
     pub fn commit(self) -> Result<(), MigrateError> {
-        crate::engine::guard(|| self.commit_unguarded())
-    }
-
-    fn commit_unguarded(mut self) -> Result<(), MigrateError> {
-        let file = self.file.take().ok_or_else(write_failed)?;
-        let result = (|| {
-            let mut file = file;
-            file.flush().map_err(|e| io(&self.temporary, &e))?;
-            file.sync_all().map_err(|e| io(&self.temporary, &e))?;
-            drop(file);
-            std::fs::rename(&self.temporary, &self.target).map_err(|e| io(&self.target, &e))
-        })();
-        if let Err(e) = result {
-            let _ = std::fs::remove_file(&self.temporary);
-            // Already removed: nothing left for `Drop`.
-            self.temporary = PathBuf::new();
-            return Err(e);
-        }
-        self.temporary = PathBuf::new();
-        #[cfg(unix)]
-        if let Some(directory) = self.target.parent() {
-            let directory = if directory.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                directory
-            };
-            // The rename is done and the target is the new file: a
-            // directory that cannot be opened or synced (some file systems
-            // refuse `fsync` on a directory) only weakens durability over a
-            // power loss, so it is not an error of the commit (M13.1: "where
-            // the platform allows it").
-            if let Ok(d) = File::open(directory) {
-                let _ = d.sync_all();
+        crate::engine::guard(|| {
+            if self.temporary.file.is_none() {
+                return Err(write_failed());
             }
-        }
-        Ok(())
+            self.temporary.commit().map_err(|(path, e)| io(&path, &e))
+        })
     }
 }
 
 /// The target's permission bits on the temporary file (M13.1). On Unix only
 /// the bits `0o777`: never set-user-ID, set-group-ID or sticky, which a new
-/// file owned by whoever runs migrate must not inherit. On Windows the only
+/// file owned by whoever runs the engine must not inherit (F1). On Windows the only
 /// bit is read-only; it is not copied, so the temporary file stays writable
 /// (a read-only target itself is not replaced: see [`AtomicOutput`]).
-fn copy_permissions(file: &File, target: &std::fs::Metadata) -> std::io::Result<()> {
+fn copy_permissions(file: &File, target: &Metadata) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -617,15 +878,6 @@ fn copy_permissions(file: &File, target: &std::fs::Metadata) -> std::io::Result<
     {
         let _ = (file, target);
         Ok(())
-    }
-}
-
-impl Drop for AtomicOutput {
-    fn drop(&mut self) {
-        if !self.temporary.as_os_str().is_empty() {
-            drop(self.file.take());
-            let _ = std::fs::remove_file(&self.temporary);
-        }
     }
 }
 
@@ -864,7 +1116,7 @@ mod tests {
         let mut output = AtomicOutput::create(&target).unwrap();
         output.write_all(b"new").unwrap();
         // A handle that cannot be written, as on a full disk.
-        output.file = Some(File::open(&target).unwrap());
+        output.temporary.file = Some(File::open(&target).unwrap());
         let e = output.write_all(b"more").unwrap_err();
         assert!(matches!(e.engine_error(), Some(EngineError::Io { .. })));
         let state = |r: Result<(), MigrateError>| {

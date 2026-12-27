@@ -35,14 +35,12 @@ use crate::Container;
 use crate::diagnostics::Code;
 use crate::engine::{Engine, EngineError, LimitKind, Operation};
 use crate::framing::{Kind, is_gff3_version_line};
+use crate::fsafe::{Destination, Opened, descriptor_path, same_file};
 use crate::gzip::DecoderMemory;
 use crate::report::{Diagnostic, Layer, Report, Severity};
 use crate::room_mark::TryGrow;
 use crate::serialize::{self, SerializeError};
-use crate::strip::{
-    Cleanup, ReservingStripError, StripError, StripPump, descriptor_path, open_descriptor,
-    resolve_symlinks, same_file, temporary_beside,
-};
+use crate::strip::{ReservingStripError, StripError, StripPump};
 use crate::strip::{grow_beside, small_room_beside};
 use crate::value::Value;
 use std::io::Write;
@@ -1812,131 +1810,44 @@ impl Engine {
                 sources.push((path, meta));
             }
         }
-        let refuse = |target: &Path, meta: &std::fs::Metadata| -> Result<(), CombineError> {
+        let output = Destination::of(output, |target, meta| {
             if sources.iter().any(|(p, m)| same_file(p, m, target, meta)) {
                 return Err(invalid(
                     "Output must differ from the input files".to_owned(),
                 ));
             }
             Ok(())
-        };
-        let target = if descriptor_path(output) {
-            // A redirected stream (/dev/stdout, /dev/fd/N, /proc/self/fd/N):
-            // written in place, never replaced, even when it is a regular file.
-            if let Ok(meta) = std::fs::metadata(output) {
-                refuse(output, &meta)?;
-            }
-            // Opened before the sequence is read: a descriptor other than
-            // standard output or error is refused (see `open_descriptor`).
-            Target::Descriptor(open_descriptor(output)?)
-        } else {
-            match std::fs::metadata(output) {
-                Ok(meta) if !meta.is_file() => {
-                    refuse(output, &meta)?;
-                    Target::InPlace(output.to_path_buf())
-                }
-                Ok(_) => replace_target(output, &refuse)?,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    replace_target(output, &refuse)?
-                }
-                // Not statable for another reason (permissions, or a Windows
-                // device name such as NUL): report it rather than guess.
-                Err(e) => return Err(e.into()),
-            }
-        };
+        })?;
         let first = self.combine_first_pass(record, sequence, container)?;
-        let output_bytes = match target {
-            Target::Descriptor(mut file) => {
-                self.combine_second_pass(&first, sequence, &mut file)?
+        let output_bytes = match output.open()? {
+            Opened::Through(mut file) => self.combine_second_pass(&first, sequence, &mut file)?,
+            // Not all-or-nothing, as in `strip_path`.
+            Opened::InPlace(file) => {
+                let written = self.combine_into(&first, sequence, &file)?;
+                file.sync_all()?;
+                written
             }
-            Target::InPlace(path) => {
-                let mut file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&path)
-                    .map_err(|e| EngineError::io_at(&path, &e))?;
-                self.combine_second_pass(&first, sequence, &mut file)?
-            }
-            Target::Replace { resolved, existing } => {
-                self.combine_replace(&first, sequence, &resolved, existing.as_ref())?
+            Opened::Replacing(temporary) => {
+                let written = self.combine_into(&first, sequence, temporary.file())?;
+                temporary.commit().map_err(|(_, e)| e)?;
+                written
             }
         };
         Ok(first.summary(output_bytes))
     }
 
-    /// Replace a regular or missing output through a temporary file beside
-    /// it. When the directory is not writable but the existing output is,
-    /// it is written in place instead, as `strip_path` does (that one case
-    /// is not all-or-nothing).
-    fn combine_replace(
+    /// The second pass through a buffer, flushed.
+    fn combine_into(
         &self,
         first: &FirstPass,
         sequence: &Path,
-        resolved: &Path,
-        existing: Option<&std::fs::Metadata>,
+        file: &std::fs::File,
     ) -> Result<u64, CombineError> {
-        let (temporary, file) = match temporary_beside(resolved) {
-            Ok(created) => created,
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && existing.is_some() => {
-                let file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .truncate(true)
-                    .open(resolved)
-                    .map_err(|e| EngineError::io_at(resolved, &e))?;
-                let mut writer = std::io::BufWriter::new(file);
-                let written = self.combine_second_pass(first, sequence, &mut writer)?;
-                writer
-                    .into_inner()
-                    .map_err(|e| e.into_error())?
-                    .sync_all()?;
-                return Ok(written);
-            }
-            Err(e) => return Err(e.into()),
-        };
-        let cleanup = Cleanup(Some(temporary.clone()));
-        if let Some(meta) = existing {
-            file.set_permissions(meta.permissions())?;
-        }
         let mut writer = std::io::BufWriter::new(file);
         let written = self.combine_second_pass(first, sequence, &mut writer)?;
-        let file = writer.into_inner().map_err(|e| e.into_error())?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temporary, resolved)?;
-        cleanup.disarm();
+        writer.flush()?;
         Ok(written)
     }
-}
-
-/// Where a path combine writes.
-enum Target {
-    /// Standard output or error, through a duplicate of the descriptor.
-    Descriptor(std::fs::File),
-    /// An existing non-regular file (a device or FIFO), written in place.
-    InPlace(std::path::PathBuf),
-    /// A regular or missing file (symbolic links followed), replaced.
-    Replace {
-        resolved: std::path::PathBuf,
-        existing: Option<std::fs::Metadata>,
-    },
-}
-
-fn replace_target(
-    output: &Path,
-    refuse: &dyn Fn(&Path, &std::fs::Metadata) -> Result<(), CombineError>,
-) -> Result<Target, CombineError> {
-    let resolved = resolve_symlinks(output)?;
-    let existing = match std::fs::metadata(&resolved) {
-        Ok(meta) => Some(meta),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
-    };
-    if let Some(meta) = &existing {
-        refuse(&resolved, meta)?;
-        if !meta.is_file() {
-            return Ok(Target::InPlace(resolved));
-        }
-    }
-    Ok(Target::Replace { resolved, existing })
 }
 
 /// The sequence's metadata, refusing what cannot be read twice by path: a
