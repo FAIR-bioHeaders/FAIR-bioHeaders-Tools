@@ -21,6 +21,13 @@
 #![allow(non_camel_case_types)]
 #![allow(clippy::missing_safety_doc)]
 
+use fair_bioheaders_tools::binding::document::{
+    KeyStyle, MigrationDocument, Walk, write_file_for_nul, write_for_nul,
+};
+use fair_bioheaders_tools::binding::failure::{Failure, code, engine_code};
+use fair_bioheaders_tools::binding::options;
+use fair_bioheaders_tools::binding::room::no_reserve;
+use fair_bioheaders_tools::binding::views::{LimitsView, ParentLinksView, ReportView};
 use fair_bioheaders_tools::header_report::container_for_name;
 use fair_bioheaders_tools::migrate::{
     AtomicOutput, Ledger, LedgerEntry, MigrateError, MigrateOptions, MigratePaths, MigrateStatus,
@@ -52,6 +59,16 @@ pub const FH_E_IO: fh_rc = 6;
 pub const FH_E_CANCELLED: fh_rc = 7;
 pub const FH_E_INCOMPATIBLE: fh_rc = 8;
 pub const FH_E_INTERNAL: fh_rc = 9;
+// The binding layer's codes are these.
+const _: () = {
+    assert!(code::INVALID_ARGUMENT == FH_E_INVALID_ARGUMENT);
+    assert!(code::RANGE == FH_E_RANGE);
+    assert!(code::STATE == FH_E_STATE);
+    assert!(code::IO == FH_E_IO);
+    assert!(code::CANCELLED == FH_E_CANCELLED);
+    assert!(code::INCOMPATIBLE == FH_E_INCOMPATIBLE);
+    assert!(code::INTERNAL == FH_E_INTERNAL);
+};
 
 /// Operations.
 pub const FH_OP_VALIDATE: i32 = 0;
@@ -207,6 +224,17 @@ impl Bytes {
     fn of(text: &str) -> Bytes {
         Bytes::new(text.as_bytes())
     }
+    /// `text`, moved; a short text in its place (never a cut document) when
+    /// memory for the NUL cannot be had.
+    fn from_text(text: String) -> Bytes {
+        let mut text = text.into_bytes();
+        if text.try_reserve_exact(1).is_err() {
+            drop(text);
+            return Bytes::of("memory ran out handing the error to the C caller");
+        }
+        text.push(0);
+        Bytes(text)
+    }
     fn len(&self) -> usize {
         self.0.len() - 1
     }
@@ -290,25 +318,21 @@ pub struct fh_error {
     message: Bytes,
 }
 
-fn engine_error_code(e: &EngineError) -> fh_rc {
-    match e {
-        EngineError::Io { .. } => FH_E_IO,
-        EngineError::Cancelled => FH_E_CANCELLED,
-        EngineError::InvalidArgument { .. } => FH_E_INVALID_ARGUMENT,
-        EngineError::IncompatibleProfile { .. } => FH_E_INCOMPATIBLE,
-        EngineError::State { .. } => FH_E_STATE,
-        EngineError::Internal { .. } => FH_E_INTERNAL,
-        // The gzip decoder's memory ran out (Tools#310): the host's condition.
-        EngineError::DecoderMemory(_) => FH_E_RANGE,
-    }
+/// A document's text as NUL-terminated `Bytes`: counted, then written into a
+/// buffer allocated fallibly.
+fn document_bytes(doc: &impl Walk, style: KeyStyle) -> Result<Bytes, (fh_rc, String)> {
+    let mut text = write_for_nul(doc, style).map_err(|f| (f.code, f.message))?;
+    text.push(0);
+    Ok(Bytes(text))
 }
 
-unsafe fn set_error(err: *mut *mut fh_error, code: fh_rc, message: &str) -> fh_rc {
+/// The message is moved, not copied: an M9.2 document can be large.
+unsafe fn set_error(err: *mut *mut fh_error, code: fh_rc, message: String) -> fh_rc {
     if !err.is_null() {
         let boxed = Box::new(fh_error {
             tag: TAG_ERROR,
             code,
-            message: Bytes::of(message),
+            message: Bytes::from_text(message),
         });
         unsafe { *err = Box::into_raw(boxed) };
     }
@@ -333,8 +357,8 @@ unsafe fn guarded(
     }
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(())) => FH_OK,
-        Ok(Err((code, message))) => unsafe { set_error(err, code, &message) },
-        Err(payload) => unsafe { set_error(err, FH_E_INTERNAL, &panic_text(&payload)) },
+        Ok(Err((code, message))) => unsafe { set_error(err, code, message) },
+        Err(payload) => unsafe { set_error(err, FH_E_INTERNAL, panic_text(&payload)) },
     }
 }
 
@@ -592,7 +616,7 @@ pub unsafe extern "C" fn fh_engine_new(
             }
             let engine = builder
                 .build()
-                .map_err(|e| (engine_error_code(&e), e.to_string()))?;
+                .map_err(|e| (engine_code(&e), e.to_string()))?;
             let caps = engine.capabilities();
             let capabilities = [caps.profiles, caps.containers, caps.draft_lanes, caps.rules]
                 .into_iter()
@@ -803,7 +827,7 @@ fn os_path(bytes: &[u8], what: &str) -> Result<std::path::PathBuf, (fh_rc, Strin
     }
 }
 
-fn project(report: Report) -> fh_result {
+fn project(report: Report) -> Result<fh_result, (fh_rc, String)> {
     let layers = Layer::ALL
         .iter()
         .map(|l| {
@@ -831,13 +855,6 @@ fn project(report: Report) -> fh_result {
         None => [None, None],
     };
     let p = &report.provenance;
-    let limits = serde_json::Value::Array(
-        p.limits_applied
-            .iter()
-            .map(|(k, v, r)| serde_json::json!({"kind": k, "value": v, "raised": r}))
-            .collect(),
-    )
-    .to_string();
     let provenance = [
         Bytes::of(&p.engine_version),
         Bytes::of(&p.abi_version),
@@ -846,11 +863,11 @@ fn project(report: Report) -> fh_result {
         Bytes::of(&p.spec_commit),
         Bytes::of(&p.profile_id),
         Bytes::of(&p.profile_sha256),
-        Bytes::of(&limits),
+        document_bytes(&LimitsView(p), KeyStyle::Snake)?,
     ];
     let diagnostics = report.diagnostics.iter().map(project_diag).collect();
     let metadata = report.metadata.as_ref().map(|m| Box::new(project_value(m)));
-    fh_result {
+    Ok(fh_result {
         tag: TAG_RESULT,
         report,
         layers,
@@ -861,7 +878,7 @@ fn project(report: Report) -> fh_result {
         metadata,
         json: OnceLock::new(),
         owned: true,
-    }
+    })
 }
 
 unsafe fn emit(
@@ -870,10 +887,10 @@ unsafe fn emit(
 ) -> Result<(), (fh_rc, String)> {
     match result {
         Ok(report) => {
-            unsafe { *out = Box::into_raw(Box::new(project(report))) };
+            unsafe { *out = Box::into_raw(Box::new(project(report)?)) };
             Ok(())
         }
-        Err(e) => Err((engine_error_code(&e), e.to_string())),
+        Err(e) => Err((engine_code(&e), e.to_string())),
     }
 }
 
@@ -1145,7 +1162,9 @@ pub unsafe extern "C" fn fh_diag_int(
     })
 }
 
-/// Derived JSON view (logging and differentials only).
+/// Derived JSON view (logging and differentials only). It is made by the
+/// first call: FH_E_RANGE, with `*p` NULL and `*n` 0, when memory for it
+/// cannot be had; the call may be made again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_result_json(
     r: *const fh_result,
@@ -1161,11 +1180,18 @@ pub unsafe extern "C" fn fh_result_json(
             return FH_E_NULL_ARG;
         }
         unsafe {
-            result
-                .json
-                .get_or_init(|| Bytes::of(&result.report.to_json()))
-                .out(p, n)
+            *p = ptr::null();
+            *n = 0;
+        }
+        let json = match result.json.get() {
+            Some(json) => json,
+            // Not kept when memory runs out: the call may be made again.
+            None => match document_bytes(&ReportView(&result.report), KeyStyle::Camel) {
+                Ok(json) => result.json.get_or_init(|| json),
+                Err((rc, _)) => return rc,
+            },
         };
+        unsafe { json.out(p, n) };
         FH_OK
     })
 }
@@ -1485,7 +1511,7 @@ pub unsafe extern "C" fn fh_stream_feed(
                     ) {
                         stream.poisoned.store(true, Ordering::SeqCst);
                     }
-                    Err((engine_error_code(&e), e.to_string()))
+                    Err((engine_code(&e), e.to_string()))
                 }
             }
         })
@@ -1600,7 +1626,7 @@ fn strip_result(
             ],
             diagnostic: Some(project_diag(&diagnostic)),
         }),
-        Err(StripError::Engine(e)) => Err((engine_error_code(&e), e.to_string())),
+        Err(StripError::Engine(e)) => Err((engine_code(&e), e.to_string())),
     }
 }
 
@@ -1875,7 +1901,7 @@ struct PlReference {
     exact: Option<bool>,
 }
 
-fn project_reference(view: &ReferenceParent) -> PlReference {
+fn project_reference(view: &ReferenceParent) -> Result<PlReference, (fh_rc, String)> {
     let mut texts: [Option<Bytes>; 7] = Default::default();
     let (status, exact) = match view {
         ReferenceParent::Read {
@@ -1885,9 +1911,7 @@ fn project_reference(view: &ReferenceParent) -> PlReference {
         } => {
             texts[0] = Some(Bytes::of(checksum));
             texts[1] = header_type.as_deref().map(Bytes::of);
-            texts[6] = Some(Bytes::of(
-                &serde_json::to_string(&metadata.to_json()).expect("JSON values serialise"),
-            ));
+            texts[6] = Some(document_bytes(metadata, KeyStyle::Snake)?);
             (FH_PARENT_REFERENCE_READ, None)
         }
         ReferenceParent::Unread {
@@ -1912,11 +1936,11 @@ fn project_reference(view: &ReferenceParent) -> PlReference {
             (FH_PARENT_REFERENCE_LIMIT, None)
         }
     };
-    PlReference {
+    Ok(PlReference {
         status,
         texts,
         exact,
-    }
+    })
 }
 
 /// A parent-link result (ABI 0.2). It owns copies of everything it exposes,
@@ -2100,85 +2124,8 @@ fn disposition_code(d: &ParentDisposition) -> i32 {
     }
 }
 
-/// The derived JSON view of a parent-link report (logging and
-/// differentials only; the typed accessors are the contract).
-fn parentlinks_json(report: &ParentLinkReport) -> String {
-    let reason = |v: &ClaimVerdict| match v {
-        ClaimVerdict::NotChecked { reason } => serde_json::Value::from(match reason {
-            NotCheckedReason::NoSuppliedParentOfType { .. } => "no-supplied-parent-of-type",
-            NotCheckedReason::NoReadableParentOfType { .. } => "no-readable-parent-of-type",
-            NotCheckedReason::IncompleteClaim => "incomplete-claim",
-        }),
-        _ => serde_json::Value::Null,
-    };
-    let claims: Vec<serde_json::Value> = report
-        .claims
-        .iter()
-        .map(|c| {
-            let (_, _, parents) = verdict_codes(&c.verdict);
-            serde_json::json!({
-                "index": c.index,
-                "header_type": c.header_type,
-                "checksum": c.checksum,
-                "relationship": c.relationship,
-                "verdict": match c.verdict {
-                    ClaimVerdict::CheckedPass { .. } => "checked-pass",
-                    ClaimVerdict::CheckedFail { .. } => "checked-fail",
-                    ClaimVerdict::NotChecked { .. } => "not-checked",
-                },
-                "reason": reason(&c.verdict),
-                "parents": parents,
-            })
-        })
-        .collect();
-    let parents: Vec<serde_json::Value> = report
-        .parents
-        .iter()
-        .map(|p| {
-            let (code, message) = match &p.disposition {
-                ParentDisposition::Unchecked { code, message } => {
-                    (Some(code.as_str()), Some(message.as_str()))
-                }
-                _ => (None, None),
-            };
-            serde_json::json!({
-                "label": p.label,
-                "disposition": p.disposition.as_str(),
-                "code": code,
-                "message": message,
-                "outcome": p.report.outcome.as_str(),
-            })
-        })
-        .collect();
-    let diagnostics: Vec<serde_json::Value> = report
-        .diagnostics
-        .iter()
-        .zip(&report.diagnostic_parents)
-        .map(|(d, parent)| {
-            serde_json::json!({
-                "severity": d.severity.as_str(),
-                "code": d.code,
-                "rule": d.rule,
-                "message": d.message,
-                "json_pointer": d.location.json_pointer,
-                "parent": parent,
-            })
-        })
-        .collect();
-    serde_json::json!({
-        "status": report.status.as_str(),
-        "require_all": report.require_all,
-        "target_outcome": report.target.as_str(),
-        "claims": claims,
-        "parents": parents,
-        "diagnostics": diagnostics,
-        "notices": report.notices,
-    })
-    .to_string()
-}
-
-fn project_parentlinks(report: ParentLinkReport) -> fh_parentlinks {
-    let json = Bytes::of(&parentlinks_json(&report));
+fn project_parentlinks(report: ParentLinkReport) -> Result<fh_parentlinks, (fh_rc, String)> {
+    let json = document_bytes(&ParentLinksView(&report), KeyStyle::Snake)?;
     let status = match report.status {
         ParentLinkStatus::Pass => FH_PL_PASS,
         ParentLinkStatus::Fail => FH_PL_FAIL,
@@ -2217,29 +2164,31 @@ fn project_parentlinks(report: ParentLinkReport) -> fh_parentlinks {
     let parents = report
         .parents
         .into_iter()
-        .map(|row| PlParent {
-            disposition: disposition_code(&row.disposition),
-            label: Bytes::of(&row.label),
-            unchecked: match &row.disposition {
-                ParentDisposition::Unchecked { code, message } => {
-                    Some([Bytes::of(code), Bytes::of(message)])
-                }
-                _ => None,
-            },
-            reference: project_reference(&row.reference),
-            result: borrowed(project(row.report)),
+        .map(|row| {
+            Ok(PlParent {
+                disposition: disposition_code(&row.disposition),
+                label: Bytes::of(&row.label),
+                unchecked: match &row.disposition {
+                    ParentDisposition::Unchecked { code, message } => {
+                        Some([Bytes::of(code), Bytes::of(message)])
+                    }
+                    _ => None,
+                },
+                reference: project_reference(&row.reference)?,
+                result: borrowed(project(row.report)?),
+            })
         })
-        .collect();
-    fh_parentlinks {
+        .collect::<Result<_, (fh_rc, String)>>()?;
+    Ok(fh_parentlinks {
         tag: TAG_PARENT_LINKS,
         status,
-        target: borrowed(project(report.target_report)),
+        target: borrowed(project(report.target_report)?),
         claims,
         parents,
         diagnostics,
         notices,
         json,
-    }
+    })
 }
 
 /// Verify the target's `derivedFrom` claims against the parents (rule C3,
@@ -2373,8 +2322,8 @@ unsafe fn parent_links(
         let report = engine
             .engine
             .verify_parent_links_sources(target, &inputs, &opts)
-            .map_err(|e| (engine_error_code(&e), e.to_string()))?;
-        *out = Box::into_raw(Box::new(project_parentlinks(report)));
+            .map_err(|e| (engine_code(&e), e.to_string()))?;
+        *out = Box::into_raw(Box::new(project_parentlinks(report)?));
         Ok(())
     }
 }
@@ -2906,7 +2855,7 @@ pub struct fh_stats {
 }
 
 fn engine_failure(e: EngineError) -> (fh_rc, String) {
-    (engine_error_code(&e), e.to_string())
+    (engine_code(&e), e.to_string())
 }
 
 fn written_rejected(diagnostic: &Diagnostic) -> fh_written {
@@ -5567,131 +5516,27 @@ pub fn test_fail_migrated_conversion(fail: bool) {
 static FAIL_MIGRATED_CONVERSION: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// `snake_case` to `camelCase` (`report_version` is `reportVersion`).
-fn camel_key(key: &str) -> String {
-    let mut out = String::with_capacity(key.len());
-    let mut upper = false;
-    for c in key.chars() {
-        if c == '_' {
-            upper = true;
-        } else if upper {
-            out.extend(c.to_uppercase());
-            upper = false;
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// The keys of `value`, when it is an object, in `camelCase`; its values
-/// are kept as they are (record content is never re-cased, M9).
-fn camel_keys(value: serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::Object(members) => serde_json::Value::Object(
-            members
-                .into_iter()
-                .map(|(key, value)| (camel_key(&key), value))
-                .collect(),
-        ),
-        other => other,
+/// A failed call of the binding layer: its return code and the M9.2 error
+/// document (`camelCase`), or its text when it has none or memory for the
+/// document cannot be had. A document that fails for another reason is a bug
+/// and is reported as one.
+fn layer_failure(engine: &Engine, failure: Failure) -> (fh_rc, String) {
+    let written = failure
+        .document(engine)
+        .map(|d| write_for_nul(&d, KeyStyle::Camel));
+    match written {
+        Some(Ok(text)) => match String::from_utf8(text) {
+            Ok(text) => (failure.code, text),
+            Err(_) => (failure.code, failure.message),
+        },
+        Some(Err(f)) if f.code != FH_E_RANGE => (f.code, f.message),
+        Some(Err(_)) | None => (failure.code, failure.message),
     }
 }
 
-/// Each item of an array through `f`.
-fn each_item(
-    value: serde_json::Value,
-    f: impl Fn(serde_json::Value) -> serde_json::Value,
-) -> serde_json::Value {
-    match value {
-        serde_json::Value::Array(items) => {
-            serde_json::Value::Array(items.into_iter().map(f).collect())
-        }
-        other => other,
-    }
-}
-
-/// A `needs[]` item in `camelCase`: its keys, its suggestions' keys and
-/// their operations' keys (never a `value`'s content).
-fn camel_need(need: serde_json::Value) -> serde_json::Value {
-    let need = camel_keys(need);
-    let serde_json::Value::Object(members) = need else {
-        // Not an object: kept as it is, as `camel_keys` keeps it.
-        return need;
-    };
-    serde_json::Value::Object(
-        members
-            .into_iter()
-            .map(|(key, value)| {
-                let value = if key == "suggestions" {
-                    each_item(value, |suggestion| {
-                        let suggestion = camel_keys(suggestion);
-                        let serde_json::Value::Object(s) = suggestion else {
-                            return suggestion;
-                        };
-                        serde_json::Value::Object(
-                            s.into_iter()
-                                .map(|(k, v)| {
-                                    let v = if k == "operations" {
-                                        each_item(v, camel_keys)
-                                    } else {
-                                        v
-                                    };
-                                    (k, v)
-                                })
-                                .collect(),
-                        )
-                    })
-                } else {
-                    value
-                };
-                (key, value)
-            })
-            .collect(),
-    )
-}
-
-/// The M9 (or M9.2) document with the keys the document defines in
-/// `camelCase`, as `Report::to_json` writes them (`reportVersion`,
-/// `headerLine`, `ledgerEntry`): the C ABI's key style (contracts/migrate.md
-/// M9, Tools#364). Record content (`source.schema`, `changes[].from` and
-/// `to`, a suggestion's `value`), vocabulary values and any item that is
-/// not an object are kept. It works on the engine's JSON value: no text round trip, so a
-/// record as deep as the engine's limits allow is never re-parsed, and no
-/// `snake_case` document can come back.
-fn camel_document(snake: serde_json::Value) -> serde_json::Value {
-    let serde_json::Value::Object(top) = snake else {
-        return snake;
-    };
-    let top: serde_json::Map<String, serde_json::Value> = top
-        .into_iter()
-        .map(|(key, value)| {
-            let value = match key.as_str() {
-                "source" | "target" | "checksum" | "ledger_entry" | "error" | "provenance" => {
-                    camel_keys(value)
-                }
-                "changes" | "source_warnings" | "warnings" | "diagnostics" => {
-                    each_item(value, camel_keys)
-                }
-                "needs" => each_item(value, camel_need),
-                _ => value,
-            };
-            (camel_key(&key), value)
-        })
-        .collect();
-    serde_json::Value::Object(top)
-}
-
-/// A failed migrate call: its return code and the M9.2 error document
-/// (`camelCase`).
-fn migrate_failure(engine: &Engine, e: &MigrateError) -> (fh_rc, String) {
-    let rc = match e {
-        MigrateError::Usage { .. } => FH_E_INVALID_ARGUMENT,
-        MigrateError::OutOfMemory { .. } => FH_E_RANGE,
-        MigrateError::Engine { error, .. } => engine_error_code(error),
-        _ => FH_E_INTERNAL,
-    };
-    (rc, camel_document(e.to_json_value(engine)).to_string())
+/// [`layer_failure`] of a failed migrate call.
+fn migrate_failure(engine: &Engine, e: MigrateError) -> (fh_rc, String) {
+    layer_failure(engine, Failure::migrate(e))
 }
 
 /// An argument the engine never saw as a value (an unknown container, a
@@ -5699,7 +5544,7 @@ fn migrate_failure(engine: &Engine, e: &MigrateError) -> (fh_rc, String) {
 /// ledger paths): the usage error `bad-options` (M6.5), with its M9.2
 /// document.
 fn migrate_bad_options(engine: &Engine, message: String) -> (fh_rc, String) {
-    migrate_failure(engine, &MigrateError::bad_options(message))
+    layer_failure(engine, Failure::bad_argument(message))
 }
 
 /// Host misuse of a handle's state (a second commit, a commit of an
@@ -5712,10 +5557,9 @@ fn migrate_state(message: &str) -> (fh_rc, String) {
 
 /// Memory ran out copying the output, report or ledger for the C caller
 /// (M12): the M9.2 document of an out-of-memory error, keeping what the
-/// call had read. Only that final copy is fallible; building the documents
-/// before it is not, and exhaustion there aborts.
+/// call had read.
 fn migrate_conversion_failure(engine: &Engine, m: &Migration, message: &str) -> (fh_rc, String) {
-    migrate_failure(engine, &MigrateError::out_of_memory_after(message, m))
+    migrate_failure(engine, MigrateError::out_of_memory_after(message, m))
 }
 
 fn migrate_container(engine: &Engine, c: i32) -> Result<Container, (fh_rc, String)> {
@@ -5725,10 +5569,9 @@ fn migrate_container(engine: &Engine, c: i32) -> Result<Container, (fh_rc, Strin
 
 /// The options document (M2); none (NULL, 0) is the defaults.
 fn migrate_options(engine: &Engine, json: &[u8]) -> Result<MigrateOptions, (fh_rc, String)> {
-    if json.is_empty() {
-        return Ok(MigrateOptions::default());
-    }
-    MigrateOptions::from_json(engine, json).map_err(|e| migrate_failure(engine, &e))
+    options::migrate(engine, json, &mut no_reserve)
+        .map(|read| read.options)
+        .map_err(|failure| layer_failure(engine, failure))
 }
 
 /// `data` as NUL-terminated `Bytes`, moved and grown fallibly: `None` when
@@ -5741,11 +5584,6 @@ fn owned_bytes(mut data: Vec<u8>) -> Option<Bytes> {
     data.try_reserve_exact(1).ok()?;
     data.push(0);
     Some(Bytes(data))
-}
-
-/// `text` as NUL-terminated `Bytes`, grown fallibly.
-fn owned_text(text: String) -> Option<Bytes> {
-    owned_bytes(text.into_bytes())
 }
 
 /// Project a migration for the C caller. `output` is the migrated bytes
@@ -5765,7 +5603,7 @@ fn migrated_result(
         other => {
             return Err(migrate_failure(
                 engine,
-                &MigrateError::from(EngineError::Internal {
+                MigrateError::from(EngineError::Internal {
                     message: format!(
                         "migrate status {other} has no FH_MIGRATE_* value in this ABI"
                     ),
@@ -5784,14 +5622,21 @@ fn migrated_result(
         })?),
         None => None,
     };
-    let report =
-        owned_text(camel_document(m.to_json_value(engine)).to_string()).ok_or_else(|| {
-            migrate_conversion_failure(
-                engine,
-                m,
-                "memory ran out handing the migrate report to the C caller",
-            )
-        })?;
+    let report = match write_for_nul(&MigrationDocument::new(m, engine), KeyStyle::Camel) {
+        Ok(text) => owned_bytes(text),
+        Err(f) if f.code == FH_E_RANGE => None,
+        Err(f) => {
+            let internal = EngineError::Internal { message: f.message };
+            return Err(migrate_failure(engine, MigrateError::from(internal)));
+        }
+    }
+    .ok_or_else(|| {
+        migrate_conversion_failure(
+            engine,
+            m,
+            "memory ran out handing the migrate report to the C caller",
+        )
+    })?;
     let project = |list: &[Diagnostic]| list.iter().map(project_diag).collect::<Vec<_>>();
     Ok(fh_migrated {
         tag: TAG_MIGRATED,
@@ -5892,13 +5737,13 @@ unsafe fn migrate_paths(
 /// A failed call returns its code and sets `*err`: `FH_E_INVALID_ARGUMENT`
 /// for a usage error (M6.5; an unknown container, an unreadable path or an
 /// input that is a directory is `bad-options`), `FH_E_IO`, `FH_E_RANGE`
-/// when memory runs out where the engine reports it (M12) or copying the
-/// output or report for the C caller (building the report itself is not
-/// fallible), `FH_E_INTERNAL`. `fh_error_message` is then the M9.2 error
-/// document in `camelCase`, except that `FH_E_NULL_ARG`,
+/// when memory runs out where the engine reports it (M12) or for the output
+/// or report handed to the C caller, `FH_E_INTERNAL`. `fh_error_message` is
+/// then the M9.2 error document in `camelCase`, except that `FH_E_NULL_ARG`,
 /// `FH_E_INVALID_HANDLE` and an `FH_E_INTERNAL` from a panic in the C
 /// layer itself (outside the engine) are plain text, as in every other
-/// call. This call never returns `FH_E_STATE`. Engine limits are the engine's
+/// call, and so is any error whose document memory cannot be had for (its
+/// code is kept). This call never returns `FH_E_STATE`. Engine limits are the engine's
 /// options (`fh_options_set_limit`, `fh_options_raise_limit`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_migrate_bytes(
@@ -5927,7 +5772,7 @@ pub unsafe extern "C" fn fh_engine_migrate_bytes(
             let options = migrate_options(engine, options_json)?;
             let mut m = engine
                 .migrate_bytes(container, input, &options)
-                .map_err(|e| migrate_failure(engine, &e))?;
+                .map_err(|e| migrate_failure(engine, e))?;
             let output = m.output.take();
             let result = migrated_result(engine, &m, output, options.check_only, false)?;
             *out = Box::into_raw(Box::new(result));
@@ -5994,7 +5839,7 @@ pub unsafe extern "C" fn fh_engine_migrate_file(
             let options = migrate_options(engine, options_json)?;
             let pm = engine
                 .migrate_path(container, &paths, &options)
-                .map_err(|e| migrate_failure(engine, &e))?;
+                .map_err(|e| migrate_failure(engine, e))?;
             let mut result =
                 migrated_result(engine, &pm.migration, None, options.check_only, true)?;
             result.pending = Some(pm);
@@ -6163,13 +6008,17 @@ pub unsafe extern "C" fn fh_migrated_ledger_json(
                      before the ledger names it",
                 ));
             }
-            let fail = |e: MigrateError| migrate_failure(&x.engine, &e);
+            let fail = |e: MigrateError| migrate_failure(&x.engine, e);
             let mut ledger = Ledger::from_json_with(&x.engine, input, "ledger_in").map_err(fail)?;
             if let Some(entry) = &x.entry {
                 ledger.insert(entry.clone()).map_err(fail)?;
             }
-            let text = ledger.rewrite_json().map_err(fail)?;
-            let text = owned_text(text).ok_or_else(|| {
+            let text = match write_file_for_nul(&ledger.rewrite().map_err(fail)?) {
+                Ok(text) => owned_bytes(text),
+                Err(f) if f.code == FH_E_RANGE => None,
+                Err(f) => return Err(fail(EngineError::Internal { message: f.message }.into())),
+            }
+            .ok_or_else(|| {
                 fail(MigrateError::out_of_memory(
                     "memory ran out handing the ledger to the C caller",
                 ))
@@ -6209,7 +6058,7 @@ pub unsafe extern "C" fn fh_migrated_commit(r: *mut fh_migrated, err: *mut *mut 
             }
             x.committed = true;
             if let Some(pm) = x.pending.take() {
-                pm.commit().map_err(|e| migrate_failure(&x.engine, &e))?;
+                pm.commit().map_err(|e| migrate_failure(&x.engine, e))?;
             }
             x.committed_ok = true;
             Ok(())
@@ -6272,7 +6121,7 @@ pub unsafe extern "C" fn fh_migrate_check_paths(
                 patch_path,
                 patch_n,
             )?;
-            check_paths(&paths).map_err(|e| migrate_failure(engine, &e))
+            check_paths(&paths).map_err(|e| migrate_failure(engine, e))
         })
     }
 }
@@ -6300,7 +6149,7 @@ pub unsafe extern "C" fn fh_atomic_output_create(
             let engine = &engine_of(e)?.engine;
             let target = migrate_path_arg(engine, target, target_n, "target")?
                 .ok_or((FH_E_NULL_ARG, "target is NULL".to_owned()))?;
-            let output = AtomicOutput::create(&target).map_err(|e| migrate_failure(engine, &e))?;
+            let output = AtomicOutput::create(&target).map_err(|e| migrate_failure(engine, e))?;
             *out = Box::into_raw(Box::new(fh_atomic_output {
                 tag: TAG_ATOMIC,
                 engine: engine.clone(),
@@ -6333,7 +6182,7 @@ pub unsafe extern "C" fn fh_atomic_output_write(
             };
             output
                 .write_all(data)
-                .map_err(|e| migrate_failure(&x.engine, &e))
+                .map_err(|e| migrate_failure(&x.engine, e))
         })
     }
 }
@@ -6356,7 +6205,7 @@ pub unsafe extern "C" fn fh_atomic_output_commit(
                     "the atomic output was already committed, or its commit failed",
                 ));
             };
-            output.commit().map_err(|e| migrate_failure(&x.engine, &e))
+            output.commit().map_err(|e| migrate_failure(&x.engine, e))
         })
     }
 }
@@ -6421,70 +6270,5 @@ pub unsafe extern "C" fn fh_test_panic(err: *mut *mut fh_error) -> fh_rc {
         guarded(err, || {
             panic!("fault-injection: deliberate panic inside the C ABI")
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn camel_keys_only_where_the_document_defines_them() {
-        // Record content (`source.schema`, `changes[].from`/`to`, a
-        // suggestion's `value`) and vocabulary values are never re-cased.
-        let snake = r#"{"report_version":"1.0","operation":"migrate","status":"needs-input",
-            "source":{"header_type":"FHR","schema":{"a_b":1},"schema_version":"2.1"},
-            "checksum":{"before":null,"verified":false,"after":null},
-            "changes":[{"kind":"operation","op":"add","pointer":"/x_y","from":{"c_d":[{"e_f":2}]},"to":"g_h"},
-                       {"kind":"header-rewritten","lines_before":1,"lines_after":2,"bytes_before":3,"bytes_after":4}],
-            "operations_applied":1,
-            "needs":[{"pointer":"/taxon/uri","reason":"taxon-uri-missing","suggestions":[{"operations":[
-                {"op":"add","path":"/i_j","value":{"k_l":1},"value_hint":"x_y"}],"mechanical":false}],
-                "default":null,"cli":["--set /i_j=x"]}],
-            "source_warnings":[{"code":"V8.earlier-major","header_line":1,"byte_offset":0,"json_pointer":"/schema"}],
-            "warnings":[],"diagnostics":[],
-            "ledger_entry":{"file":"a_b.fa","header_type":"FHR","old":"x","new":"y"},
-            "output_bytes":0,"error":{"kind":"out-of-memory","code":null,"pointer":null,"message":"m_n"},
-            "provenance":{"engine_version":"0","abi_version":"0.8","bundle_manifest_sha256":"z","profile_sha256":"w"}}"#;
-        let camel = camel_document(serde_json::from_str(snake).unwrap());
-        let expected: serde_json::Value = serde_json::from_str(
-            r#"{"reportVersion":"1.0","operation":"migrate","status":"needs-input",
-            "source":{"headerType":"FHR","schema":{"a_b":1},"schemaVersion":"2.1"},
-            "checksum":{"before":null,"verified":false,"after":null},
-            "changes":[{"kind":"operation","op":"add","pointer":"/x_y","from":{"c_d":[{"e_f":2}]},"to":"g_h"},
-                       {"kind":"header-rewritten","linesBefore":1,"linesAfter":2,"bytesBefore":3,"bytesAfter":4}],
-            "operationsApplied":1,
-            "needs":[{"pointer":"/taxon/uri","reason":"taxon-uri-missing","suggestions":[{"operations":[
-                {"op":"add","path":"/i_j","value":{"k_l":1},"valueHint":"x_y"}],"mechanical":false}],
-                "default":null,"cli":["--set /i_j=x"]}],
-            "sourceWarnings":[{"code":"V8.earlier-major","headerLine":1,"byteOffset":0,"jsonPointer":"/schema"}],
-            "warnings":[],"diagnostics":[],
-            "ledgerEntry":{"file":"a_b.fa","headerType":"FHR","old":"x","new":"y"},
-            "outputBytes":0,"error":{"kind":"out-of-memory","code":null,"pointer":null,"message":"m_n"},
-            "provenance":{"engineVersion":"0","abiVersion":"0.8","bundleManifestSha256":"z","profileSha256":"w"}}"#,
-        )
-        .unwrap();
-        assert_eq!(camel, expected);
-        // The key order is kept.
-        let keys: Vec<&String> = camel.as_object().unwrap().keys().collect();
-        assert_eq!(keys[0], "reportVersion");
-        assert_eq!(keys[keys.len() - 1], "provenance");
-        // A value that is not an object is returned as it is.
-        assert_eq!(
-            camel_document(serde_json::json!([1])),
-            serde_json::json!([1])
-        );
-    }
-
-    #[test]
-    fn camel_key_spellings() {
-        for (snake, camel) in [
-            ("report_version", "reportVersion"),
-            ("bundle_manifest_sha256", "bundleManifestSha256"),
-            ("ledger_entry", "ledgerEntry"),
-            ("status", "status"),
-        ] {
-            assert_eq!(camel_key(snake), camel);
-        }
     }
 }

@@ -16,6 +16,7 @@
 //! - [`document`]: one walker per document, counted and then written.
 //! - [`failure`]: one table of codes, reasons and messages.
 //! - [`results`]: the walkers of the report family's documents.
+//! - [`views`]: the walkers of the derived JSON views.
 //! - [`room`]: upper bounds of what a call allocates.
 
 pub mod calls;
@@ -25,6 +26,7 @@ pub mod failure;
 pub mod options;
 pub mod results;
 pub mod room;
+pub mod views;
 
 #[cfg(test)]
 mod tests;

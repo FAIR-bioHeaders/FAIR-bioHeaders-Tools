@@ -880,7 +880,9 @@ fh_rc fh_diag_int(const fh_result *r,
                   int64_t *v);
 
 /*
- Derived JSON view (logging and differentials only).
+ Derived JSON view (logging and differentials only). It is made by the
+ first call: FH_E_RANGE, with `*p` NULL and `*n` 0, when memory for it
+ cannot be had; the call may be made again.
  */
 fh_rc fh_result_json(const fh_result *r, const uint8_t **p, size_t *n);
 
@@ -2021,13 +2023,13 @@ void fh_fhgm_free(fh_fhgm *r);
  A failed call returns its code and sets `*err`: `FH_E_INVALID_ARGUMENT`
  for a usage error (M6.5; an unknown container, an unreadable path or an
  input that is a directory is `bad-options`), `FH_E_IO`, `FH_E_RANGE`
- when memory runs out where the engine reports it (M12) or copying the
- output or report for the C caller (building the report itself is not
- fallible), `FH_E_INTERNAL`. `fh_error_message` is then the M9.2 error
- document in `camelCase`, except that `FH_E_NULL_ARG`,
+ when memory runs out where the engine reports it (M12) or for the output
+ or report handed to the C caller, `FH_E_INTERNAL`. `fh_error_message` is
+ then the M9.2 error document in `camelCase`, except that `FH_E_NULL_ARG`,
  `FH_E_INVALID_HANDLE` and an `FH_E_INTERNAL` from a panic in the C
  layer itself (outside the engine) are plain text, as in every other
- call. This call never returns `FH_E_STATE`. Engine limits are the engine's
+ call, and so is any error whose document memory cannot be had for (its
+ code is kept). This call never returns `FH_E_STATE`. Engine limits are the engine's
  options (`fh_options_set_limit`, `fh_options_raise_limit`).
  */
 fh_rc fh_engine_migrate_bytes(const fh_engine *e,

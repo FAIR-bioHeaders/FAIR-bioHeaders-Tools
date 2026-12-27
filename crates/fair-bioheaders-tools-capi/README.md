@@ -126,9 +126,9 @@ an argument the engine never sees as a value, such as an unknown container,
 a path that is empty, holds NUL or, off Unix, is not UTF-8, or an
 impossible `ledger_count`, is `bad-options` with a null `pointer`),
 `FH_E_IO`, `FH_E_RANGE` when memory runs out where the engine reports it
-(M12) and when the output, the report or the ledger cannot be copied for
-the C caller (building the report and error documents themselves is not
-fallible: exhaustion there aborts, see "Not contained" below),
+(M12) and when memory for the output, the report or the ledger text handed
+to the C caller cannot be had (other allocations abort, see "Not contained"
+below),
 `FH_E_STATE` for host misuse of a handle's state, and
 `FH_E_INTERNAL`. `fh_error_message` is then the M9.2 error document in
 `camelCase`: every top-level key of the result document, `status`
@@ -136,6 +136,8 @@ fallible: exhaustion there aborts, see "Not contained" below),
 "message"}`). Plain text instead, as in every other call:
 
 - `FH_E_NULL_ARG` and `FH_E_INVALID_HANDLE`;
+- any error whose document memory cannot be had for: its code is kept and
+  the text is the error's message;
 - `FH_E_STATE` (a second commit, a commit of an in-memory result, a write
   or commit after an atomic commit, the ledger of a `check_only` result or
   of an uncommitted file result): host misuse, which says nothing about the
@@ -405,9 +407,9 @@ the panic message in an owned `fh_error`; a stream that panicked returns
 panic in `Drop` during unwinding; allocation failure (Rust aborts), except
 the buffers that report it as `FH_E_RANGE` (the SeqCol collection and
 result, the in-memory combine's output, `fh_engine_strip_bytes`'s payload,
-the in-memory migrate output and the output, report and ledger copies for
-the C caller, but not the building of the migrate report and error
-documents that precede those copies,
+the in-memory migrate output, and each JSON text: the migrate report,
+error document and ledger, `fh_result_json`, `fh_parentlinks_json`, the
+applied limits and a parent's metadata,
 a gzip decoder's 64 KiB output buffer); a gzip decoder's inflater state
 (zlib-rs asserts that it is allocated: a contained panic, `FH_E_INTERNAL`);
 stack

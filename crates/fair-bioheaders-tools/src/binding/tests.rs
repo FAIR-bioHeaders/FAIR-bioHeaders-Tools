@@ -1186,3 +1186,293 @@ fn the_start_of_a_text() {
     assert_eq!(start_of("\u{1}", 10, 5), "");
     assert_eq!(start_of("", 0, 0), "");
 }
+
+/// The derived views against the code they were released with.
+mod released {
+    use super::super::views::{LimitsView, ParentLinksView, ReportView};
+    use super::*;
+    use crate::header_report::ReferenceParent;
+    use crate::parentlink::{
+        Claim, ClaimVerdict, NotCheckedReason, ParentDisposition, ParentLinkReport,
+        ParentLinkStatus, ParentRow,
+    };
+    use crate::report::Report;
+    use serde_json::json;
+
+    /// `Report::to_json` as `core-v0.10.0` built it, from a tree.
+    fn released_report(report: &Report) -> String {
+        let layers: Vec<serde_json::Value> = report
+            .layers
+            .iter()
+            .map(|l| {
+                serde_json::json!({
+                    "layer": l.layer.as_str(),
+                    "status": l.status.as_str(),
+                    "notRunReason": l.not_run_reason.as_ref().map(|r| r.to_string()),
+                })
+            })
+            .collect();
+        let diagnostics: Vec<serde_json::Value> = report
+            .diagnostics
+            .iter()
+            .map(|d| {
+                serde_json::json!({
+                    "severity": d.severity.as_str(),
+                    "code": d.code,
+                    "rule": d.rule,
+                    "layer": d.layer.as_str(),
+                    "message": d.message,
+                    "headerLine": d.location.header_line,
+                    "byteOffset": d.location.byte_offset,
+                    "byteLen": d.location.byte_len,
+                    "jsonPointer": d.location.json_pointer,
+                })
+            })
+            .collect();
+        let value = serde_json::json!({
+            "outcome": report.outcome.as_str(),
+            "layers": layers,
+            "diagnostics": diagnostics,
+            "selection": report.selection.as_ref().map(|s| serde_json::json!({
+                "headerType": s.header_type, "release": s.release, "schemaFile": s.schema_file,
+                "schemaSha256": s.schema_sha256, "rule": s.rule, "draft": s.draft,
+            })),
+            "checksum": report.checksum.as_ref().map(|c| serde_json::json!({
+                "stated": c.stated, "computed": c.computed, "matches": c.matches,
+                "coveredBytes": c.covered_bytes,
+            })),
+            "metadata": report.metadata.as_ref().map(Value::to_json),
+            "provenance": {
+                "engineVersion": report.provenance.engine_version,
+                "abiVersion": report.provenance.abi_version,
+                "bundleId": report.provenance.bundle_id,
+                "bundleManifestSha256": report.provenance.bundle_manifest_sha256,
+                "specCommit": report.provenance.spec_commit,
+                "profileId": report.provenance.profile_id,
+                "profileSha256": report.provenance.profile_sha256,
+            },
+        });
+        value.to_string()
+    }
+
+    /// The parents a claim's verdict names, as `core-v0.10.0`'s C ABI gave them.
+    fn released_parents(verdict: &ClaimVerdict) -> Vec<usize> {
+        match verdict {
+            ClaimVerdict::CheckedPass { parents } => parents.clone(),
+            ClaimVerdict::CheckedFail { compared } => compared.clone(),
+            ClaimVerdict::NotChecked {
+                reason: NotCheckedReason::NoReadableParentOfType { unreadable, .. },
+            } => unreadable.clone(),
+            ClaimVerdict::NotChecked { .. } => Vec::new(),
+        }
+    }
+
+    /// `fh_parentlinks_json` as `core-v0.10.0` built it, from a tree.
+    fn released_parent_links(report: &ParentLinkReport) -> String {
+        let reason = |v: &ClaimVerdict| match v {
+            ClaimVerdict::NotChecked { reason } => serde_json::Value::from(match reason {
+                NotCheckedReason::NoSuppliedParentOfType { .. } => "no-supplied-parent-of-type",
+                NotCheckedReason::NoReadableParentOfType { .. } => "no-readable-parent-of-type",
+                NotCheckedReason::IncompleteClaim => "incomplete-claim",
+            }),
+            _ => serde_json::Value::Null,
+        };
+        let claims: Vec<serde_json::Value> = report
+            .claims
+            .iter()
+            .map(|c| {
+                let parents = released_parents(&c.verdict);
+                serde_json::json!({
+                    "index": c.index,
+                    "header_type": c.header_type,
+                    "checksum": c.checksum,
+                    "relationship": c.relationship,
+                    "verdict": match c.verdict {
+                        ClaimVerdict::CheckedPass { .. } => "checked-pass",
+                        ClaimVerdict::CheckedFail { .. } => "checked-fail",
+                        ClaimVerdict::NotChecked { .. } => "not-checked",
+                    },
+                    "reason": reason(&c.verdict),
+                    "parents": parents,
+                })
+            })
+            .collect();
+        let parents: Vec<serde_json::Value> = report
+            .parents
+            .iter()
+            .map(|p| {
+                let (code, message) = match &p.disposition {
+                    ParentDisposition::Unchecked { code, message } => {
+                        (Some(code.as_str()), Some(message.as_str()))
+                    }
+                    _ => (None, None),
+                };
+                serde_json::json!({
+                    "label": p.label,
+                    "disposition": p.disposition.as_str(),
+                    "code": code,
+                    "message": message,
+                    "outcome": p.report.outcome.as_str(),
+                })
+            })
+            .collect();
+        let diagnostics: Vec<serde_json::Value> = report
+            .diagnostics
+            .iter()
+            .zip(&report.diagnostic_parents)
+            .map(|(d, parent)| {
+                serde_json::json!({
+                    "severity": d.severity.as_str(),
+                    "code": d.code,
+                    "rule": d.rule,
+                    "message": d.message,
+                    "json_pointer": d.location.json_pointer,
+                    "parent": parent,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "status": report.status.as_str(),
+            "require_all": report.require_all,
+            "target_outcome": report.target.as_str(),
+            "claims": claims,
+            "parents": parents,
+            "diagnostics": diagnostics,
+            "notices": report.notices,
+        })
+        .to_string()
+    }
+
+    /// The derived views keep the bytes they were released with, for every
+    /// combination of present and absent members.
+    #[test]
+    fn derived_views_keep_their_released_bytes() {
+        let engine = engine();
+        let same = |report: &Report, what: &str| {
+            assert_eq!(report.to_json(), released_report(report), "{what}");
+            assert_eq!(
+                text(&ReportView(report), KeyStyle::Camel),
+                report.to_json(),
+                "{what}"
+            );
+            let limits: Vec<Json> = report
+                .provenance
+                .limits_applied
+                .iter()
+                .map(|(k, v, r)| json!({"kind": k, "value": v, "raised": r}))
+                .collect();
+            assert_eq!(
+                text(&LimitsView(&report.provenance), KeyStyle::Snake),
+                Json::from(limits).to_string(),
+                "{what}"
+            );
+        };
+        let good = example();
+        let mut odd = engine
+            .verify_bytes(Operation::Verify, Container::Fasta, &good)
+            .unwrap();
+        same(&odd, "a report");
+        same(
+            &engine
+                .verify_bytes(Operation::Verify, Container::Fasta, b">s\nACGT\n")
+                .unwrap(),
+            "no header",
+        );
+        let bad = engine
+            .verify_bytes(
+                Operation::Validate,
+                Container::MetadataJson,
+                b"{\"a_b\":1e3",
+            )
+            .unwrap();
+        assert!(!bad.diagnostics.is_empty());
+        same(&bad, "bad JSON");
+        odd.checksum.as_mut().unwrap().matches = None;
+        odd.checksum.as_mut().unwrap().computed = None;
+        odd.metadata = Some(Value::Object(vec![(
+            "a_b\"\n".into(),
+            Value::String("\u{1}\u{2028}é".into()),
+        )]));
+        same(&odd, "absent members and odd text");
+
+        let claim = |verdict, relationship: Option<&str>, stated: &str| Claim {
+            index: 3,
+            header_type: stated.into(),
+            checksum: stated.into(),
+            relationship: relationship.map(Into::into),
+            verdict,
+        };
+        let row = |disposition| ParentRow {
+            label: "p\"\u{1}".into(),
+            disposition,
+            report: odd.clone(),
+            reference: ReferenceParent::Unread {
+                reason: "r".into(),
+                reason_exact: true,
+            },
+        };
+        let mut diagnostic = bad.diagnostics[0].clone();
+        diagnostic.rule = None;
+        diagnostic.location.json_pointer = None;
+        let mut located = diagnostic.clone();
+        located.rule = Some("R1");
+        located.location.json_pointer = Some("/a_b/0".into());
+        let report = ParentLinkReport {
+            status: ParentLinkStatus::Fail,
+            require_all: true,
+            claims: vec![
+                claim(
+                    ClaimVerdict::CheckedPass {
+                        parents: vec![0, 2],
+                    },
+                    Some("r_s"),
+                    "FHR",
+                ),
+                claim(ClaimVerdict::CheckedFail { compared: vec![1] }, None, "x"),
+                claim(
+                    ClaimVerdict::NotChecked {
+                        reason: NotCheckedReason::NoSuppliedParentOfType {
+                            header_type: "FHR".into(),
+                        },
+                    },
+                    None,
+                    "x",
+                ),
+                claim(
+                    ClaimVerdict::NotChecked {
+                        reason: NotCheckedReason::NoReadableParentOfType {
+                            header_type: "FHR".into(),
+                            unreadable: vec![4],
+                        },
+                    },
+                    None,
+                    "x",
+                ),
+                claim(
+                    ClaimVerdict::NotChecked {
+                        reason: NotCheckedReason::IncompleteClaim,
+                    },
+                    None,
+                    "",
+                ),
+            ],
+            parents: vec![
+                row(ParentDisposition::RecordedMatch),
+                row(ParentDisposition::NotRecorded),
+                row(ParentDisposition::ComparedNoMatch),
+                row(ParentDisposition::Unchecked {
+                    code: "C.x".into(),
+                    message: "m\t".into(),
+                }),
+            ],
+            target: odd.outcome,
+            target_report: odd.clone(),
+            diagnostics: vec![diagnostic, located],
+            diagnostic_parents: vec![None, Some(1)],
+            notices: vec!["a notice", "b"],
+        };
+        let view = text(&ParentLinksView(&report), KeyStyle::Snake);
+        assert_eq!(view, released_parent_links(&report));
+        assert!(view.contains(r#""header_type":"","checksum":"""#), "{view}");
+    }
+}

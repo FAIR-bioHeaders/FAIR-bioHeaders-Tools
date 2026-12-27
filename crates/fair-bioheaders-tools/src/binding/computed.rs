@@ -224,15 +224,11 @@ impl Walk for ParentLinksDocument<'_> {
     }
 }
 
-fn claim<S: Sink>(sink: &mut S, claim: &Claim) -> Result<(), S::Error> {
-    let Claim {
-        index,
-        header_type,
-        checksum,
-        relationship,
-        verdict,
-    } = claim;
-    let (name, reason, parents): (_, _, &[usize]) = match verdict {
+/// A claim's verdict and reason by name, and the parents it is about.
+pub(super) fn verdict_parts(
+    verdict: &ClaimVerdict,
+) -> (&'static str, Option<&'static str>, &[usize]) {
+    match verdict {
         ClaimVerdict::CheckedPass { parents } => ("checked-pass", None, parents),
         ClaimVerdict::CheckedFail { compared } => ("checked-fail", None, compared),
         ClaimVerdict::NotChecked { reason } => {
@@ -248,7 +244,18 @@ fn claim<S: Sink>(sink: &mut S, claim: &Claim) -> Result<(), S::Error> {
             };
             ("not-checked", Some(reason), parents)
         }
-    };
+    }
+}
+
+fn claim<S: Sink>(sink: &mut S, claim: &Claim) -> Result<(), S::Error> {
+    let Claim {
+        index,
+        header_type,
+        checksum,
+        relationship,
+        verdict,
+    } = claim;
+    let (name, reason, parents) = verdict_parts(verdict);
     /// Empty claim text (an incomplete claim) is null, as PyO3 gives None
     /// and the C ABI reports it absent (FH_E_RANGE).
     fn stated(text: &str) -> Option<&str> {

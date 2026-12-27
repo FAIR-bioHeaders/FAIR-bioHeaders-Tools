@@ -84,7 +84,7 @@
 //!   [`ErrorContext`].
 //!
 //! Not API: `Migration::to_json_value`, `MigrateError::to_json_value`
-//! (for the C ABI's `camelCase` document) and `vocabularies` (for the
+//! (for PyO3's objects), `Ledger::rewrite` (for the C ABI) and `vocabularies` (for the
 //! registry snapshot) are public only so that sibling crates and tests can
 //! reach them, and are `#[doc(hidden)]`. The M9 document's `container`,
 //! `compression` and `operations_applied` are not `Migration` fields in
@@ -521,8 +521,7 @@ impl MigrateError {
     }
 
     /// [`MigrateError::to_json`] as a JSON value, for a binding that
-    /// re-keys the document (the C ABI's `camelCase`) without a text round
-    /// trip. Not part of the stable API.
+    /// builds objects from it (PyO3). Not part of the stable API.
     #[doc(hidden)]
     pub fn to_json_value(&self, engine: &Engine) -> serde_json::Value {
         crate::binding::document::tree(&document::ErrorDocument::new(self, engine))
@@ -1165,9 +1164,8 @@ impl Migration {
         crate::binding::document::text(&document::MigrationDocument::new(self, engine))
     }
 
-    /// [`Migration::to_json`] as a JSON value, for a binding that re-keys
-    /// the document (the C ABI's `camelCase`) without a text round trip.
-    /// Not part of the stable API.
+    /// [`Migration::to_json`] as a JSON value, for a binding that builds
+    /// objects from it (PyO3). Not part of the stable API.
     #[doc(hidden)]
     pub fn to_json_value(&self, engine: &Engine) -> serde_json::Value {
         crate::binding::document::tree(&document::MigrationDocument::new(self, engine))

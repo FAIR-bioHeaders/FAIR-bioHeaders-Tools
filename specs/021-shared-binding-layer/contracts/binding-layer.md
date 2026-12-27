@@ -55,6 +55,10 @@ compute room itself.
   `FH_WASM_CASES` diff, quickstart step 4, and by the C ABI and PyO3 suites), except for listed
   fixes.
 
+- The derived JSON views (`binding::views`, since PR-12) are documents of their own: `Report::to_json`
+  (`fh_result_json`), `fh_parentlinks_json` and the C ABI's applied limits were released in
+  `core-v0.10.0` with fewer members than the documents above, and keep their bytes.
+
 ## BL-4 Failures
 
 | Engine error | `code` | `reason` | document |

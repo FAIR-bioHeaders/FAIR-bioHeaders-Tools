@@ -621,8 +621,9 @@ impl Ledger {
     }
 
     /// [`Ledger::rewrite_json`]'s document, for a binding that counts it
-    /// before it writes it.
-    pub(crate) fn rewrite(&self) -> Result<LedgerDocument<'_>, MigrateError> {
+    /// before it writes it. Not part of the stable API.
+    #[doc(hidden)]
+    pub fn rewrite(&self) -> Result<LedgerDocument<'_>, MigrateError> {
         match &self.foreign {
             Some(why) => Err(MigrateError::usage(
                 UsageCode::BadLedger,
