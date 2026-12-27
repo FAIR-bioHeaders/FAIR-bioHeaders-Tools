@@ -333,7 +333,7 @@ mod on {
     /// the call fails with its error. It proves memory for what is live now
     /// and no more, so once it has used up the room, whatever the call then
     /// allocates infallibly is one.
-    fn grown(at: usize, bytes: usize) {
+    pub(super) fn grown(at: usize, bytes: usize) {
         let Some(last) = LAST.take() else {
             return;
         };
@@ -531,6 +531,111 @@ mod on {
         close();
         let kept = TABLE.get().iter().flatten().count() as u32;
         kept.saturating_add(DROPPED.get())
+    }
+}
+
+#[cfg(all(test, feature = "room-oracle"))]
+mod tests {
+    use super::*;
+    use std::alloc::Layout;
+
+    /// Take a block of `size` bytes at `at`, as the allocator's hooks do.
+    fn take(at: usize, size: usize) -> bool {
+        let layout = Layout::from_size_align(size, 1).unwrap();
+        let refused = refuse(layout);
+        if !refused {
+            taken(layout, std::ptr::without_provenance_mut(at));
+        }
+        refused
+    }
+
+    /// The overruns of an export call that runs `body` (given the hook the
+    /// engine's `TryGrow` calls) after a room of 1,000 bytes, by how much.
+    /// On its own thread: the oracle's counts are thread locals.
+    fn overruns(body: impl FnOnce(fn(usize, usize)) + Send + 'static) -> Vec<usize> {
+        let call = move || {
+            // The room's block, which only the module's allocator counts.
+            let layout = Layout::from_size_align(1_000, 1).unwrap();
+            let block = std::ptr::without_provenance_mut(1 << 20);
+            taken(layout, block);
+            enter("e");
+            let mut room = Vec::new();
+            try_room(&mut room, 1_000, "a room").unwrap();
+            given_back(layout, block);
+            body(on::grown);
+            leave();
+            drain().0.iter().map(on::Violation::excess).collect()
+        };
+        std::thread::spawn(call).join().unwrap()
+    }
+
+    /// What a call takes before it reserves anything had no room.
+    #[test]
+    fn a_block_before_the_first_reservation_is_an_overrun() {
+        let found = std::thread::spawn(|| {
+            enter("e");
+            assert!(!take(16, 100));
+            leave();
+            let (found, _) = drain();
+            found
+                .iter()
+                .map(|v| (v.what, v.excess()))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(found.join().unwrap(), [(on::NO_ROOM_YET, 112)]);
+    }
+
+    /// Spec 021 T042: a buffer had fallibly is its own room, and no more.
+    #[test]
+    fn a_marked_growth_is_its_own_room_and_no_more() {
+        assert_eq!(overruns(|_| assert!(!take(16, 900))), [0usize; 0]);
+        // Unmarked, past the room: an overrun (`chunk(5000)` is 5008).
+        assert_eq!(overruns(|_| assert!(!take(16, 5_000))), [4_008]);
+        // Marked, it is none.
+        assert_eq!(
+            overruns(|grown| {
+                take(16, 5_000);
+                grown(16, 5_000);
+            }),
+            [0usize; 0]
+        );
+        // It proves its own bytes only: the next infallible block has no room
+        // left, though the call reserved 1,000 bytes for it.
+        assert_eq!(
+            overruns(|grown| {
+                take(16, 5_000);
+                grown(16, 5_000);
+                take(8_192, 100);
+            }),
+            [112]
+        );
+        // A growth within the room takes from it and raises nothing.
+        assert_eq!(
+            overruns(|grown| {
+                take(16, 500);
+                grown(16, 500);
+                take(8_192, 900);
+            }),
+            [512 + 912 - 1_000]
+        );
+        // What overran before the growth stays recorded.
+        assert_eq!(
+            overruns(|grown| {
+                take(16, 1_500);
+                take(8_192, 5_000);
+                grown(8_192, 5_000);
+            }),
+            [1_504 - 1_000]
+        );
+        // A mark of another block than the last one taken does nothing.
+        assert_eq!(
+            overruns(|grown| {
+                take(16, 5_000);
+                grown(32, 5_000);
+                grown(16, 4_999);
+            }),
+            [4_008]
+        );
     }
 }
 

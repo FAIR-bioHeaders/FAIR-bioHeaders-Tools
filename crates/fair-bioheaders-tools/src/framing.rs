@@ -197,7 +197,7 @@ pub struct Framer {
 
 /// Grow `buffer` by `extra` bytes (amortized, or exactly), fallibly when
 /// `fallible`: `Err` when memory ran out, or when the growth left too little
-/// for an error's message (`strip::small_room`).
+/// for an error's message (`strip::small_room_beside`: `buffer` is then empty).
 fn grow(buffer: &mut Vec<u8>, extra: usize, exact: bool, fallible: bool) -> Result<(), ()> {
     let had = buffer.capacity();
     match (fallible, exact) {
@@ -206,7 +206,7 @@ fn grow(buffer: &mut Vec<u8>, extra: usize, exact: bool, fallible: bool) -> Resu
         (false, true) => buffer.reserve_exact(extra),
         (false, false) => buffer.reserve(extra),
     }
-    if fallible && buffer.capacity() != had && !crate::strip::small_room() {
+    if fallible && buffer.capacity() != had && !crate::strip::small_room_beside(buffer) {
         return Err(());
     }
     Ok(())

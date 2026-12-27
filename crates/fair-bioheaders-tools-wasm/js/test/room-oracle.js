@@ -41,6 +41,9 @@ const key = (v) => `${v.export}\u0000${v.what}`;
 export function baseline() {
   const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
   assert.equal(doc.version, 1, "room-oracle-baseline.json: version");
+  // Empty since spec 021's PR-11 (SC-002), and it stays so: an overrun is a
+  // bug to fix, never an entry to add.
+  assert.deepEqual(doc.entries, [], "room-oracle-baseline.json: entries");
   const entries = new Map();
   for (const e of doc.entries) {
     assert.ok(typeof e.export === "string" && typeof e.what === "string", JSON.stringify(e));

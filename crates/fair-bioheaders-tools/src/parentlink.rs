@@ -673,7 +673,9 @@ impl Engine {
         guard(|| {
             self.check_parent_link_limits(count, |i| parent(i).label.len())?;
             let mut sources: Vec<ParentSource<'p>> = Vec::new();
-            if sources.try_grow_exact(count).is_err() {
+            if sources.try_grow_exact(count).is_err()
+                || !crate::strip::small_room_beside(&mut sources)
+            {
                 return Err(out_of_memory(
                     count.saturating_mul(size_of::<ParentSource<'_>>()),
                     "hold the parents' table",

@@ -43,6 +43,7 @@ use crate::strip::{
     Cleanup, ReservingStripError, StripError, StripPump, descriptor_path, open_descriptor,
     resolve_symlinks, same_file, temporary_beside,
 };
+use crate::strip::{grow_beside, small_room_beside};
 use crate::value::Value;
 use std::io::Write;
 use std::path::Path;
@@ -2086,7 +2087,7 @@ impl Write for LeadSink {
                 self.unended = Vec::new();
             } else {
                 // Still open: all of `data` is line 1.
-                if self.unended.try_grow(data.len()).is_err() {
+                if !grow_beside(&mut self.unended, data.len()) {
                     self.out_of_memory = true;
                     return Err(std::io::ErrorKind::OutOfMemory.into());
                 }
@@ -2306,7 +2307,7 @@ impl<W: Write> Pass<W> {
             self.lead = Vec::new();
             return Ok(());
         }
-        if self.fallible && self.lead.try_grow(bytes.len()).is_err() {
+        if self.fallible && !grow_beside(&mut self.lead, bytes.len()) {
             self.out_of_memory = true;
             return Err(stream_out_of_memory());
         }
@@ -2685,8 +2686,10 @@ impl Write for OutputBuffer {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         // Beyond the presized room (rare): amortized growth, or exactly
         // what is needed when that does not fit.
-        if self.bytes.try_grow(data.len()).is_err()
-            && self.bytes.try_grow_exact(data.len()).is_err()
+        let had = self.bytes.capacity();
+        if (self.bytes.try_grow(data.len()).is_err()
+            && self.bytes.try_grow_exact(data.len()).is_err())
+            || (self.bytes.capacity() != had && !small_room_beside(&mut self.bytes))
         {
             self.out_of_memory = true;
             return Err(std::io::Error::other("out of memory"));
@@ -2973,7 +2976,8 @@ fn presize(
     budget: usize,
 ) -> Result<(), CombineError> {
     let bytes = output_bound(pass, first, rest, budget);
-    if pass.writer().bytes.try_grow_exact(bytes).is_err() {
+    let output = &mut pass.writer().bytes;
+    if output.try_grow_exact(bytes).is_err() || !small_room_beside(output) {
         pass.writer().out_of_memory = true;
         return Err(stream_out_of_memory());
     }
@@ -3006,7 +3010,7 @@ fn drain(released: &mut Vec<u8>, out: &mut Vec<u8>) -> Result<(), CombineError> 
     if out.is_empty() {
         *out = released;
     } else {
-        if out.try_grow(released.len()).is_err() {
+        if !grow_beside(out, released.len()) {
             return Err(stream_out_of_memory());
         }
         out.extend_from_slice(&released);

@@ -111,6 +111,8 @@ final class RoomOracle {
             Path path = Path.of(System.getProperty("fhcore.oracleBaseline", "../tests/data/room-oracle-baseline.json"));
             JsonNode doc = JSON.readTree(Files.readString(path));
             assertEquals(1, doc.get("version").asInt(), "room-oracle-baseline.json: version");
+            // Empty since spec 021's PR-11 (SC-002), and it stays so: an overrun is a bug to fix.
+            assertEquals(0, doc.get("entries").size(), "room-oracle-baseline.json: entries");
             Map<String, JsonNode> entries = new HashMap<>();
             for (JsonNode e : doc.get("entries")) {
                 List<String> fields = new ArrayList<>();

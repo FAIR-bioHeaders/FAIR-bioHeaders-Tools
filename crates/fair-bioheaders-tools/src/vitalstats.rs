@@ -198,10 +198,20 @@ fn room() -> bool {
     !crate::combine::room::RESERVED || crate::strip::reserve_and_release(ROOM)
 }
 
+/// [`room`] beside `buffer`, which just grew; without it the buffer is given
+/// back (the statistics fail), so the error has the memory it took.
+fn room_beside<T>(buffer: &mut Vec<T>) -> bool {
+    let had = room();
+    if !had {
+        *buffer = Vec::new();
+    }
+    had
+}
+
 /// Push `length` onto `list`, growing it fallibly (amortized doubling, as
 /// `Vec::push`), with [`ROOM`] still free after a growth.
 fn push_length(list: &mut Vec<u64>, length: u64) -> Result<(), Stop> {
-    if list.len() == list.capacity() && (list.try_grow(1).is_err() || !room()) {
+    if list.len() == list.capacity() && (list.try_grow(1).is_err() || !room_beside(list)) {
         return Err(Stop::OutOfMemory);
     }
     list.push(length);
@@ -548,7 +558,9 @@ impl Write for Sink {
                 .max(needed);
             // With the working room still free after it, as for a length
             // list: the growth may have taken the room reserved before.
-            if self.held.try_grow_exact(target - self.held.len()).is_err() || !room() {
+            if self.held.try_grow_exact(target - self.held.len()).is_err()
+                || !room_beside(&mut self.held)
+            {
                 self.out_of_memory = true;
                 return Err(sink_stopped());
             }

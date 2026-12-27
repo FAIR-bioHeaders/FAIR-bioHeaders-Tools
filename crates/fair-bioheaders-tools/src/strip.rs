@@ -394,7 +394,7 @@ impl<W: Write> StripPump<W> {
         let needed = held.len() + bytes.len();
         if needed > held.capacity() {
             let target = held.capacity().saturating_mul(2).min(size).max(needed);
-            if held.try_grow_exact(target - held.len()).is_err() || !small_room() {
+            if held.try_grow_exact(target - held.len()).is_err() || !small_room_beside(held) {
                 self.out_of_memory = true;
                 return Err(StripError::Engine(EngineError::Internal {
                     message: "memory ran out holding a window of the input".to_owned(),
@@ -898,6 +898,24 @@ const SMALL_ROOM: usize = 8 << 10;
 /// Whether [`SMALL_ROOM`] is free (always, natively).
 pub(crate) fn small_room() -> bool {
     !crate::combine::room::RESERVED || reserve_and_release(SMALL_ROOM)
+}
+
+/// [`small_room`] beside `buffer`, which just grew. Without it the buffer is
+/// given back, contents and all (the call fails, and its stream with it), so
+/// the error has the memory it took.
+pub(crate) fn small_room_beside<T>(buffer: &mut Vec<T>) -> bool {
+    let had = small_room();
+    if !had {
+        *buffer = Vec::new();
+    }
+    had
+}
+
+/// `try_reserve`, amortized, with [`small_room_beside`] after a growth:
+/// whether `buffer` has room for `additional` more.
+pub(crate) fn grow_beside<T>(buffer: &mut Vec<T>, additional: usize) -> bool {
+    let had = buffer.capacity();
+    buffer.try_grow(additional).is_ok() && (buffer.capacity() == had || small_room_beside(buffer))
 }
 
 /// Why [`Engine::try_strip_bytes`] returned no payload.

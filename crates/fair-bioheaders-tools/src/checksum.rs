@@ -12,6 +12,7 @@
 
 use crate::framing::{Kind, Part};
 use crate::room_mark::TryGrow;
+use crate::strip::{grow_beside, small_room_beside};
 use sha2::{Digest, Sha512_256};
 
 /// Bytes of one compared GFF3 directive kept at most (`MAX_DIRECTIVE_BYTES`).
@@ -48,6 +49,9 @@ fn copy(data: &[u8], fallible: bool) -> Option<Vec<u8>> {
     }
     let mut out = Vec::new();
     out.try_grow_exact(data.len()).ok()?;
+    if !small_room_beside(&mut out) {
+        return None;
+    }
     out.extend_from_slice(data);
     Some(out)
 }
@@ -65,6 +69,9 @@ fn lossy(data: &[u8], fallible: bool) -> Option<String> {
         .sum();
     let mut out = String::new();
     out.try_grow_exact(len).ok()?;
+    if !crate::strip::small_room() {
+        return None;
+    }
     for chunk in data.utf8_chunks() {
         out.push_str(chunk.valid());
         if !chunk.invalid().is_empty() {
@@ -176,7 +183,7 @@ impl Scan {
             self.out_of_memory = true;
             return;
         };
-        if self.fallible && self.header.try_grow(1).is_err() {
+        if self.fallible && !grow_beside(&mut self.header, 1) {
             self.out_of_memory = true;
             return;
         }
@@ -241,7 +248,7 @@ impl Scan {
             if let Some(line) = self.directive_line.as_mut() {
                 if line.len() + data.len() > MAX_DIRECTIVE_BYTES {
                     self.directive_line = None;
-                } else if self.fallible && line.try_grow(data.len()).is_err() {
+                } else if self.fallible && !grow_beside(line, data.len()) {
                     self.out_of_memory = true;
                     return;
                 } else {
@@ -294,7 +301,7 @@ impl Scan {
             self.out_of_memory = true;
             return;
         };
-        if self.fallible && self.directives.try_grow(1).is_err() {
+        if self.fallible && !grow_beside(&mut self.directives, 1) {
             self.out_of_memory = true;
             return;
         }
