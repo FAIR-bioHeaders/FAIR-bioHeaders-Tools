@@ -1233,7 +1233,8 @@ Any match is usage error `same-file`, naming both roles (`--report` and the inpu
 It also checks kinds. The ledger and report targets must be regular files or new paths. Anything
 else (a directory, a FIFO, a device, a descriptor path) is `bad-options` (M3.1 step 1). The one
 exception is `--report -`, which is standard output and not a path. A descriptor path
-(`/dev/stdout`, `/dev/fd/N`, `/proc/self/fd/N`), also through a link, is refused whatever is
+(`/dev/stdout`, `/dev/fd/N`, `/proc/self/fd/N`), also through a link or spelled otherwise
+(`/dev//fd/N`, `/proc/PID/fd/N`, a linked or relative directory), is refused whatever is
 behind it, a regular file too (specs/021 F15). The input's kind is checked before it is opened,
 so a FIFO never blocks the call (specs/021 F11). The
 CLI calls `check_paths` for every route: `migrate_path`, the stream form for compressed output,
