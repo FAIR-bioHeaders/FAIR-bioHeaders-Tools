@@ -25,7 +25,8 @@
 //! interpreter detached. Converting arguments and building the Python
 //! report, output and error objects hold it.
 
-use crate::{MigrateUsageError, owned, py_bytes, py_decimal, py_int, py_text, to_py_err};
+use crate::object::{self, Dict, List, ToPy, bytes, raised};
+use crate::{InternalError, MigrateUsageError, py_decimal, py_int};
 use fair_bioheaders_tools::EngineError;
 use fair_bioheaders_tools::binding::document::{
     KeyStyle, MigrationDocument, Sink, Walk, write, write_file,
@@ -38,9 +39,9 @@ use fair_bioheaders_tools::migrate::{
     PathMigration,
 };
 use fair_bioheaders_tools::{Container, Engine};
-use pyo3::exceptions::{PyMemoryError, PyRuntimeError};
+use pyo3::exceptions::{PyMemoryError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyString, PyTuple};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -63,7 +64,7 @@ pub(crate) fn document_to_py<'py>(
     document.walk(&mut builder)?;
     builder
         .done
-        .ok_or_else(|| crate::InternalError::new_err("internal error: an empty document"))
+        .ok_or_else(|| raised::<InternalError>("internal error: an empty document"))
 }
 
 /// The [`Sink`] of [`document_to_py`].
@@ -77,9 +78,9 @@ struct PyBuilder<'py> {
 }
 
 enum Open<'py> {
-    List(Bound<'py, PyList>),
+    List(List<'py>),
     /// With the key the next value belongs to.
-    Dict(Bound<'py, PyDict>, Option<Bound<'py, PyAny>>),
+    Dict(Dict<'py>, Option<Bound<'py, PyAny>>),
 }
 
 impl<'py> PyBuilder<'py> {
@@ -97,8 +98,8 @@ impl<'py> PyBuilder<'py> {
 
     fn end(&mut self) -> PyResult<()> {
         let value = match self.open.pop() {
-            Some(Open::List(list)) => list.into_any(),
-            Some(Open::Dict(dict, None)) => dict.into_any(),
+            Some(Open::List(list)) => list.to_py(self.py)?,
+            Some(Open::Dict(dict, None)) => dict.to_py(self.py)?,
             Some(Open::Dict(_, Some(_))) | None => return Err(unbalanced()),
         };
         self.put(value)
@@ -107,16 +108,14 @@ impl<'py> PyBuilder<'py> {
 
 /// A walker's events do not nest (a bug).
 fn unbalanced() -> PyErr {
-    crate::InternalError::new_err("internal error: a document's events do not nest")
+    raised::<InternalError>("internal error: a document's events do not nest")
 }
 
 impl Sink for PyBuilder<'_> {
     type Error = PyErr;
 
     fn begin_object(&mut self) -> PyResult<()> {
-        // SAFETY: a new reference, or NULL with a Python error set.
-        let dict = owned(self.py, unsafe { pyo3::ffi::PyDict_New() })?;
-        self.open.push(Open::Dict(dict.cast_into()?, None));
+        self.open.push(Open::Dict(Dict::new(self.py)?, None));
         Ok(())
     }
 
@@ -126,7 +125,7 @@ impl Sink for PyBuilder<'_> {
     }
 
     fn content_key(&mut self, key: &str) -> PyResult<()> {
-        let text = py_text(self.py, key)?;
+        let text = key.to_py(self.py)?;
         match self.open.last_mut() {
             Some(Open::Dict(_, slot @ None)) => *slot = Some(text),
             _ => return Err(unbalanced()),
@@ -139,9 +138,7 @@ impl Sink for PyBuilder<'_> {
     }
 
     fn begin_array(&mut self) -> PyResult<()> {
-        // SAFETY: as in `begin_object`.
-        let list = owned(self.py, unsafe { pyo3::ffi::PyList_New(0) })?;
-        self.open.push(Open::List(list.cast_into()?));
+        self.open.push(Open::List(List::new(self.py)?));
         Ok(())
     }
 
@@ -150,7 +147,7 @@ impl Sink for PyBuilder<'_> {
     }
 
     fn string(&mut self, text: &str) -> PyResult<()> {
-        let text = py_text(self.py, text)?;
+        let text = text.to_py(self.py)?;
         self.put(text)
     }
 
@@ -160,7 +157,7 @@ impl Sink for PyBuilder<'_> {
     }
 
     fn bool(&mut self, value: bool) -> PyResult<()> {
-        let value = value.into_pyobject(self.py)?.to_owned().into_any();
+        let value = value.to_py(self.py)?;
         self.put(value)
     }
 
@@ -181,23 +178,22 @@ fn number_to_py<'py>(
     let text = text.to_ascii_lowercase();
     if !text.contains(['.', 'e']) {
         if let Ok(i) = text.parse::<i64>() {
-            return Ok(i.into_pyobject(py)?.into_any());
+            return i.to_py(py);
         }
         // Beyond i64: from the exact value's bytes, never int(str) or
         // int(Decimal), which Python's integer string-conversion digit
         // limit bounds (int(Decimal) too under the pure-Python _pydecimal).
-        let exact = fair_bioheaders_tools::Number::parse_int(&text).map_err(|_| {
-            pyo3::exceptions::PyValueError::new_err(format!("not a JSON number: {text:.40}"))
-        })?;
+        let exact = fair_bioheaders_tools::Number::parse_int(&text)
+            .map_err(|_| raised::<PyValueError>(format!("not a JSON number: {text:.40}")))?;
         return py_int(py, &exact);
     }
     if exact_decimals {
         return py_decimal(py, &text);
     }
-    let f: f64 = text.parse().map_err(|_| {
-        pyo3::exceptions::PyValueError::new_err(format!("not a JSON number: {text:.40}"))
-    })?;
-    Ok(f.into_pyobject(py)?.into_any())
+    let f: f64 = text
+        .parse()
+        .map_err(|_| raised::<PyValueError>(format!("not a JSON number: {text:.40}")))?;
+    f.to_py(py)
 }
 
 /// A failed migrate call as the Python exception (module docs). Every
@@ -208,34 +204,37 @@ pub(crate) fn failure_err(
     failure: Failure,
     exact_decimals: bool,
 ) -> PyErr {
-    let Some(error) = &failure.error else {
-        return crate::failure_to_py(failure);
-    };
-    let err = match (&**error, failure.reason) {
+    object::error(failure_exception(py, engine, &failure, exact_decimals))
+}
+
+/// The exception of [`failure_err`]; `Err` is why there is none. The
+/// attributes are part of it: when memory runs out for one, what is raised
+/// is Python's own `MemoryError`, never the exception without them.
+fn failure_exception<'py>(
+    py: Python<'py>,
+    engine: &Engine,
+    failure: &Failure,
+    exact_decimals: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let exception = match (failure.error.as_deref(), failure.reason) {
         // `OSError` takes the errno and the path from the engine's error.
-        (MigrateError::Engine { error, .. }, _) => to_py_err(error.clone()),
-        (MigrateError::Usage { pointer, .. }, Some(reason)) => {
-            let err = MigrateUsageError::new_err(failure.message.clone());
-            let value = err.value(py);
-            // Attributes on a fresh exception instance only fail when
-            // memory runs out; the exception is raised either way.
-            let _ = value.setattr("code", reason);
-            let _ = value.setattr("pointer", pointer.as_deref());
-            err
+        (Some(MigrateError::Engine { error, .. }), _) => {
+            crate::engine_exception(py, error.clone())?
         }
-        _ => crate::failure_to_py(Failure::new(failure.code, failure.message.clone())),
-    };
-    let Some(document) = failure.document(engine) else {
-        return err;
-    };
-    match document_to_py(py, &document, exact_decimals) {
-        Ok(document) => {
-            let _ = err.value(py).setattr("document", document);
-            err
+        (Some(MigrateError::Usage { pointer, .. }), Some(reason)) => {
+            let message = failure.message.as_str().to_py(py)?;
+            let exception = object::exception::<MigrateUsageError>(py, [message])?;
+            object::set_attr(&exception, "code", reason)?;
+            object::set_attr(&exception, "pointer", pointer.as_deref())?;
+            exception
         }
-        // The document could not be built (memory): raise that instead.
-        Err(conversion) => conversion,
+        _ => crate::failure_exception(py, failure)?,
+    };
+    if let Some(document) = failure.document(engine) {
+        let document = document_to_py(py, &document, exact_decimals)?;
+        object::set_attr(&exception, "document", document)?;
     }
+    Ok(exception)
 }
 
 /// [`failure_err`] of an engine call.
@@ -251,7 +250,7 @@ pub(crate) fn migrate_err(
 /// Host misuse of a handle's state: `RuntimeError`, plain text (T054a
 /// item 29; the C ABI's `FH_E_STATE`).
 fn misuse(message: &str) -> PyErr {
-    PyRuntimeError::new_err(message.to_owned())
+    raised::<PyRuntimeError>(message)
 }
 
 /// A container by name; an unknown one is `bad-options` (the C ABI's
@@ -377,7 +376,7 @@ pub(crate) fn migrated_to_py<'py>(
     let report = report_to_py(py, engine, &m, exact_decimals)?;
     let report_json = report_text(py, engine, &m, exact_decimals)?;
     let output = match output {
-        Some(bytes) => py_bytes(py, &bytes).map_err(|_| {
+        Some(output) => bytes(py, &output).map_err(|_| {
             migrate_err(
                 py,
                 engine,
@@ -391,7 +390,7 @@ pub(crate) fn migrated_to_py<'py>(
         })?,
         None => py.None().into_bound(py),
     };
-    PyTuple::new(py, [report, output, report_json])
+    object::tuple(py, [report, output, report_json])
 }
 
 /// The M9 document's JSON text (`Migration::to_json`, `snake_case`, numbers
@@ -414,7 +413,7 @@ fn utf8_to_py<'py>(py: Python<'py>, text: &[u8]) -> PyResult<Bound<'py, PyAny>> 
 }
 
 /// The ledger (M8) with `entry` merged, as its file's text
-/// (`Ledger::rewrite_json`), so a ledger this engine reads but cannot write
+/// (the bytes `Ledger::rewrite_json` gives), so a ledger this engine reads but cannot write
 /// back is `bad-ledger`.
 pub(crate) fn ledger_merge(
     engine: &Engine,
@@ -704,10 +703,11 @@ impl NativeAtomicOutput {
         } else if data.cast::<pyo3::types::PyByteArray>().is_ok()
             || data.cast::<pyo3::types::PyMemoryView>().is_ok()
         {
-            let copy = py.import("builtins")?.getattr("bytes")?.call1((data,))?;
+            let copy =
+                object::imported(py, c"builtins", "bytes")?.call1(object::tuple(py, [data])?)?;
             Some(copy.cast::<PyBytes>()?.as_bytes().to_vec())
         } else {
-            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+            return Err(raised::<PyTypeError>(format!(
                 "data must be bytes, bytearray or memoryview, not {}",
                 data.get_type().name()?
             )));

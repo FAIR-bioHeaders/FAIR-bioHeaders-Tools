@@ -328,7 +328,7 @@ the engine's document gives it so, although the migrated output keeps
 | --- | --- | --- |
 | Usage error (M6.5): `bad-options`, `bad-operation`, `unsupported-operation`, `reserved-pointer`, `pointer-not-found`, `test-failed`, `bad-ledger`, `ledger-conflict`, `no-target`, `already-current`, `same-file`, ... | `MigrateUsageError`, a `ValueError`, with `code` and `pointer` | yes |
 | An argument the engine never sees as a value (unknown container, empty path, a path holding NUL, an input that is a directory or not seekable) | `MigrateUsageError` `bad-options`, `pointer` None | yes |
-| Out of memory (M12), also handing the output or report to Python | `MemoryError` | yes (`error.kind` `out-of-memory`) |
+| Out of memory (M12), also handing the output or report to Python | `MemoryError` | yes (`error.kind` `out-of-memory`); none when memory runs out building the exception itself |
 | I/O | `OSError` (the errno's subclass, with `filename`) | yes (`io`) |
 | Engine state, cancellation, internal failure | `StateError`, `CancelledError`, `InternalError` | yes (`internal`) |
 | Host misuse of a result's state: a second commit (also after a failed one), a commit or write after `close`, a write after a commit, the ledger of a check or of an uncommitted migrated file | `RuntimeError` | no: plain text |
@@ -342,8 +342,9 @@ document, `status` `usage-error` or `error`, and `error` (`{"kind", "code",
 selection had run. Engine work (reading, migrating, writing, committing)
 runs with the interpreter detached; converting arguments and building the
 result, output and error objects hold the GIL. A Python allocation that fails
-there raises `MemoryError`, or, where PyO3 cannot report it as an error,
-`pyo3_runtime.PanicException`.
+while those objects are built raises `MemoryError`. One that fails while PyO3
+reads the call's arguments can still raise `pyo3_runtime.PanicException` or,
+with no memory left for that exception either, abort the process.
 
 ## Installation
 

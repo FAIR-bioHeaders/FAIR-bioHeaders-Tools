@@ -131,9 +131,22 @@ fn union<'a>(sets: impl IntoIterator<Item = &'a Keys>) -> Keys {
     sets.into_iter().flatten().cloned().collect()
 }
 
+/// PyO3's `fn name` builds its dict from the shared document `document`
+/// (`binding::document`, spec 021), as `api.rs` builds its text: one key set,
+/// so there are no keys of its own to compare.
+fn assert_shared(py: &str, name: &str, document: &str) {
+    let body = body(py, name);
+    for part in [document, "dict_of(py, &"] {
+        assert!(body.contains(part), "PyO3 {name}: no `{part}`");
+    }
+    let name = document.split(['(', ':']).next().unwrap();
+    let wasm = source("fair-bioheaders-tools-wasm/src/api.rs");
+    assert!(wasm.contains(name), "Wasm: no `{name}`");
+}
+
 #[test]
 fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
-    let py = source("fair-bioheaders-tools-python/src/lib.rs");
+    let py = collapse_calls(&source("fair-bioheaders-tools-python/src/lib.rs"));
     let capi = source("fair-bioheaders-tools-capi/src/lib.rs");
     let engine = api::engine_new(b"").unwrap();
 
@@ -170,11 +183,8 @@ fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
         py_report["item"],
         "selection and checksum keys vs PyO3 report_to_py"
     );
-    let py_diag = set_items(body(&py, "diagnostic_to_py"));
-    assert_eq!(
-        report["diagnostics[]"], py_diag["item"],
-        "diagnostic keys vs PyO3"
-    );
+    assert_shared(&py, "diagnostic_to_py", "DiagnosticDocument(d)");
+    let diagnostic = report["diagnostics[]"].clone();
     let py_prov = set_items(body(&py, "provenance_to_py"));
     assert_eq!(
         report["provenance"], py_prov["item"],
@@ -295,30 +305,24 @@ fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
         statuses.contains("report") && statuses.contains("raised"),
         "{statuses:?}"
     );
-    let py_hr = set_items(body(&py, "header_report_to_py"));
-    assert_eq!(hr[""], py_hr["out"], "header report keys vs PyO3");
-    // The five checks are set from a (key, check) list, not set_item literals.
-    let checks = ["placement", "yaml", "checksum", "schema", "genome_link"];
-    let hr_body = body(&py, "header_report_to_py");
-    for check in checks {
-        assert!(
-            hr_body.contains(&format!("(\"{check}\", &r.{check})")),
-            "PyO3 check {check}"
-        );
-    }
-    assert_eq!(
-        hr["report"],
-        union([&py_hr["report"], &keys(&checks)]),
-        "header report `report` keys vs PyO3"
+    assert_shared(
+        &py,
+        "header_report_to_py",
+        "HeaderReportDocument::new(&result)",
     );
-    let wasm_checks = union(checks.iter().map(|c| &hr[&format!("report.{c}")]));
-    assert_eq!(wasm_checks, py_hr["item"], "check keys vs PyO3");
+    // The five checks and the two kinds of raise have the keys of the results
+    // PyO3 still builds itself.
+    let checks = ["placement", "yaml", "checksum", "schema", "genome_link"];
+    for check in checks {
+        assert!(hr["report"].contains(check), "header report check {check}");
+    }
+    let raised = set_items(body(&py, "raised_to_py"));
     let wasm_raised = union(
         ["raised", "reference_raises"]
             .iter()
             .filter_map(|p| hr.get(*p)),
     );
-    assert_eq!(wasm_raised, py_hr["raised"], "raised keys vs PyO3");
+    assert_eq!(wasm_raised, raised["raised"], "raised keys vs PyO3");
 
     // --- SeqCol and vitalStats: computed, rejected and data-error documents
     // (whole and chunked, the chunked vitalStats of interface 0.8 whole and
@@ -384,11 +388,7 @@ fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
         seqcol["level1"], py_seqcol["l1"],
         "SeqCol level1 keys vs PyO3"
     );
-    let py_stats = set_items(body(&py, "stats_to_py"));
-    assert_eq!(
-        stats[""], py_stats["out"],
-        "vitalStats keys vs PyO3 stats_to_py"
-    );
+    assert_shared(&py, "stats_to_py", "VitalStatsDocument::new(&result)");
 
     // --- combine and convert: written (with and without a checksum) and
     // rejected documents, against the PyO3 dicts less `output` and the C
@@ -425,7 +425,7 @@ fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
         );
     }
     assert_eq!(
-        written["diagnostic"], py_diag["item"],
+        written["diagnostic"], diagnostic,
         "combine/convert diagnostic keys vs PyO3"
     );
     // FH_WRITTEN_OK and FH_WRITTEN_REJECTED are the status values.
@@ -539,7 +539,7 @@ fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
     );
     assert_eq!(
         pl["diagnostics[]"],
-        union([&py_diag["item"], &keys(&["parent"])]),
+        union([&diagnostic, &keys(&["parent"])]),
         "parent-link diagnostic keys vs PyO3"
     );
     assert_eq!(
@@ -552,7 +552,7 @@ fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
         pl["parents[].reference"], py_ref["out"],
         "reference view keys vs PyO3 reference_to_py"
     );
-    assert_eq!(pl["parents[].reference.diagnostic"], py_diag["item"]);
+    assert_eq!(pl["parents[].reference.diagnostic"], diagnostic);
     // Every C value constant is a value seen (lower case, `_` as `-`), and
     // every C text field a key.
     let seen = |what: &str, prefix: &str, skip: &[&str]| {
@@ -650,8 +650,8 @@ fn fhgm_carrier(engine: &fair_bioheaders_tools::Engine, previous: Option<&[u8]>)
 
 #[test]
 fn fhgm_keys_match_pyo3_fhgm_to_py_and_the_c_constants() {
-    // Spec 017 T013d: the FHGM document's keys against PyO3 `fhgm_to_py`,
-    // `rules_to_py` and `raised_to_py`, and every `FH_FHGM_*` constant of
+    // Spec 017 T013d: the FHGM document's keys against PyO3 `fhgm_to_py`
+    // (the shared document) and `raised_to_py`, and every `FH_FHGM_*` constant of
     // the C ABI against a value or key the document has.
     let py = collapse_calls(&source("fair-bioheaders-tools-python/src/lib.rs"));
     let capi = source("fair-bioheaders-tools-capi/src/lib.rs");
@@ -715,30 +715,15 @@ fn fhgm_keys_match_pyo3_fhgm_to_py_and_the_c_constants() {
         assert_eq!(values[what], keys(want), "{what} values seen");
     }
 
-    let fhgm = set_items(body(&py, "fhgm_to_py"));
-    assert_eq!(doc_keys[""], fhgm["out"], "FHGM keys vs PyO3 fhgm_to_py");
-    assert_eq!(
-        doc_keys["report"], fhgm["report"],
-        "FHGM report keys vs PyO3"
-    );
-    assert_eq!(
-        union([
-            &doc_keys["report.pointers[]"],
-            &doc_keys["report.snapshots[]"]
-        ]),
-        fhgm["item"],
-        "pointer and snapshot keys vs PyO3 (both `item`)"
-    );
-    let rules = set_items(body(&py, "rules_to_py"));
+    assert_shared(&py, "fhgm_to_py", "FhgmDocument::new(result.as_ref())");
     assert_eq!(
         doc_keys["report.rules"],
         keys(&["K1", "K2", "K3", "K4", "K5", "K6"])
     );
     assert_eq!(
-        doc_keys["report.rules.K1"], rules["item"],
-        "rule keys vs PyO3"
+        doc_keys["report.snapshots[].rules.K6"], doc_keys["report.rules.K1"],
+        "a snapshot's rules are the report's"
     );
-    assert_eq!(doc_keys["report.snapshots[].rules.K6"], rules["item"]);
     let raised = set_items(body(&py, "raised_to_py"));
     assert_eq!(doc_keys["raised"], raised["raised"], "raised keys vs PyO3");
     // The one difference in shape: the contract is the object the C ABI's
@@ -803,9 +788,8 @@ fn migrate_documents_and_ledgers_are_the_engines_on_every_binding() {
     // is `Migration::to_json`'s bytes and its output the engine's, for the
     // parity set; a usage error's document is `MigrateError::to_json_value`;
     // the ledger is `Ledger::rewrite_json`'s bytes. PyO3 and the C ABI build
-    // theirs from the same values (read from their sources below: PyO3
-    // `to_json_value`/`to_json`, the C ABI the same walkers with
-    // `KeyStyle::Camel`), so the documents are equal modulo key
+    // theirs from the same walkers (read from their sources below; the C ABI
+    // with `KeyStyle::Camel`), so the documents are equal modulo key
     // style and the ledger byte-identical on every surface. This crate
     // cannot link PyO3 or the C ABI, so they are compared through their
     // sources; a runtime comparison of all three is a follow-up.
@@ -823,10 +807,10 @@ fn migrate_documents_and_ledgers_are_the_engines_on_every_binding() {
             "PyO3",
             &py,
             &[
-                "m.to_json_value(engine)",
-                "m.to_json(engine)",
-                "e.to_json_value(engine)",
-                "merged.rewrite_json()",
+                "document_to_py(py, &MigrationDocument::new(m, engine), exact_decimals)",
+                "write(&MigrationDocument::new(m, engine), KeyStyle::Snake)",
+                ".document(engine)",
+                "write_file(&merged.rewrite()?)",
             ][..],
         ),
         (

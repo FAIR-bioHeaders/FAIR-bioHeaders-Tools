@@ -23,7 +23,8 @@ Only the layer:
 Each binding only: converts its transport into bytes and values (C pointers and lengths, Python
 objects, Wasm memory), calls the layer, reserves the planned room (Wasm only), and hands the
 result back in its transport (an `fh_rc` and out-pointers; a Python value or exception; the Wasm
-result table). A binding MUST NOT parse options, build document trees, choose error codes or
+result table). PyO3's engine constructor has no JSON to read: its arguments are typed Python
+values, which it hands to `EngineBuilder` as they are. A binding MUST NOT parse options, build document trees, choose error codes or
 compute room itself.
 
 ## BL-2 Options
@@ -33,7 +34,7 @@ compute room itself.
 - `binding::options::migrate(engine, json, reserve) -> Result<Migrate { options, later }, Failure>`;
   `later` is the `RoomPlan` of each later call of a stream.
 - `binding::options::migrate_part(engine, key, json, reserve)`: PyO3's per-argument parts
-  (`MigrateOptions::from_part_json`).
+  (`MigrateOptions::from_part_json_in_steps`).
 - `binding::options::ledger_entry(engine, json, reserve) -> Result<Option<LedgerEntry>, Failure>` (today
   `ledger_entry`, `crates/fair-bioheaders-tools-wasm/src/api.rs:2369-2433`, Wasm only; PyO3 builds it from a dict).
 - `reserve` is a callback, `FnMut(&RoomPlan) -> Result<(), Failure>`: the Wasm module reserves the

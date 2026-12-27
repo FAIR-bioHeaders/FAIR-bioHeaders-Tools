@@ -1,0 +1,26 @@
+# Every Python object of this crate is created fallibly, by src/object.rs
+# (its module docs say why).
+disallowed-methods = [
+  { path = "pyo3::types::PyDict::new", reason = "panics without memory: object::Dict::new" },
+  { path = "pyo3::types::PyList::new", reason = "panics without memory: a Vec's ToPy" },
+  { path = "pyo3::types::PyList::empty", reason = "panics without memory: object::List::new" },
+  { path = "pyo3::types::PyTuple::new", reason = "panics without memory: object::tuple" },
+  { path = "pyo3::types::PyString::new", reason = "panics without memory: object::text" },
+  { path = "pyo3::types::PyBytes::new", reason = "panics without memory: object::bytes" },
+  { path = "pyo3::types::PyFloat::new", reason = "panics without memory: ToPy" },
+  { path = "pyo3::conversion::IntoPyObject::into_pyobject", reason = "panics without memory: ToPy" },
+  { path = "pyo3::marker::Python::import", reason = "panics without memory: object::imported" },
+  { path = "pyo3::err::PyErr::new", reason = "aborts without memory: object::raised" },
+  { path = "pyo3::exceptions::PyException::new_err", reason = "aborts without memory: object::raised" },
+  { path = "pyo3::exceptions::PyMemoryError::new_err", reason = "aborts without memory: object::raised" },
+  { path = "pyo3::exceptions::PyOSError::new_err", reason = "aborts without memory: object::raised" },
+  { path = "pyo3::exceptions::PyRuntimeError::new_err", reason = "aborts without memory: object::raised" },
+  { path = "pyo3::exceptions::PyTypeError::new_err", reason = "aborts without memory: object::raised" },
+  { path = "pyo3::exceptions::PyValueError::new_err", reason = "aborts without memory: object::raised" },
+  { path = "_native::exceptions::EngineErrorBase::new_err", reason = "aborts without memory: object::raised" },
+  { path = "_native::exceptions::InternalError::new_err", reason = "aborts without memory: object::raised" },
+  { path = "_native::exceptions::CancelledError::new_err", reason = "aborts without memory: object::raised" },
+  { path = "_native::exceptions::StateError::new_err", reason = "aborts without memory: object::raised" },
+  { path = "_native::exceptions::MigrateUsageError::new_err", reason = "aborts without memory: object::raised" },
+  { path = "_native::exceptions::ProfileError::new_err", reason = "aborts without memory: object::raised" },
+]

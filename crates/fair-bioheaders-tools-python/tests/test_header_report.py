@@ -134,6 +134,18 @@ def _compare(label, result, entry, tally):
     assert set(result.report) == set(reference), label
 
 
+def test_native_header_report_keys_are_in_document_order(engine):
+    report = engine._native.gff3_header_report("x.gff3", b"##gff-version 3\n", None)
+    assert list(report) == [
+        "status",
+        "report",
+        "inexact",
+        "reference_raises",
+        "raised",
+        "diagnostic",
+    ]
+
+
 def test_header_report_matches_the_manifest(engine, tmp_path):
     entries = MANIFEST["entries"]
     assert len(entries) == MANIFEST["count"] == EXPECTED["entries"]
