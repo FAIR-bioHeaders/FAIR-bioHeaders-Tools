@@ -100,7 +100,9 @@ exactly.
   very text the reader is about to read (FR-011, research R-04 "Amended in PR-08").
 - Each value copied per entry or per change is counted once per copy (FR-015).
 - Constants are stated per target (`size_of` on wasm32) and checked by the room oracle (research
-  R-01); the oracle's baseline must have no entries by PR-11, fallible ones included.
+  R-01); the oracle's baseline has no entries since PR-11, and both harnesses require that.
+- A buffer that grows with the input grows with `room_mark::TryGrow` and leaves a small room after
+  it (`strip::grow_beside`, `small_room_beside`; R-01 "Amended in PR-11").
 
 ## BL-6 Versioning
 

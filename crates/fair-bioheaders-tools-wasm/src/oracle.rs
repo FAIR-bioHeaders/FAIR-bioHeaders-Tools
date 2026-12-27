@@ -25,15 +25,20 @@
 //!   (`fair_bioheaders_tools::room_mark`). A marked block given straight
 //!   back raises the segment's ceiling, and turns a segment with no room
 //!   into one of its own, `what` "a room the engine reserved".
-//! - The *ceiling* is `L0 + b` (raised by engine rooms). An excess over it
+//! - A *fallible growth*: a buffer the engine grew with `try_reserve` and
+//!   told the hooks of (`room_mark::TryGrow`). Without the memory the call
+//!   fails with its error, so it is no overrun: the ceiling rises to the
+//!   live bytes with it, and no further, so whatever the call then allocates
+//!   infallibly must have room of its own.
+//! - The *ceiling* is `L0 + b` (raised by engine rooms and such growths). An excess over it
 //!   is recorded when it happens, so a later engine room cannot cover an
 //!   earlier peak. A shrinking `realloc` is in place and never counts.
 //! - A violation: live bytes above the ceiling inside a segment. The
 //!   reservation was released before the allocations it stands for, so
 //!   past the ceiling an allocation can meet full memory.
 //!
-//! Not every violation can trap: the engine's fallible buffers
-//! (`try_reserve`, FR-012) fail with `FH_E_RANGE` instead. The allocator
+//! Not every violation can trap: a fallible buffer not marked so (a hash
+//! table's `try_reserve`) fails with `FH_E_RANGE` instead. The allocator
 //! cannot tell them apart, so `fh_test_room_probe(k)` does: `PROVEN` is the
 //! memory a reservation proved free, an allocation past it is a
 //! *crossing*, and the probe refuses the k-th crossing, and every later
@@ -46,8 +51,8 @@
 //! Violations are kept, merged by export and `what` (the largest excess),
 //! in a fixed table of statics: the oracle allocates nothing, so the module
 //! meets the same heap with the feature on as off. `fh_test_room_violations`
-//! and `fh_test_room_report` read them; the known ones are listed in
-//! `tests/data/room-oracle-baseline.json`, which may only shrink.
+//! and `fh_test_room_report` read them. None is allowed: the list of known
+//! ones, `tests/data/room-oracle-baseline.json`, is empty and stays so.
 //!
 //! Without the feature every hook is an empty inline function and the
 //! release module's code is identical to a build without this file (its

@@ -112,8 +112,8 @@ pub mod ops {
     pub use crate::schema::{C1, check_fht_completeness};
 }
 
-/// The engine's reserve-and-release rooms, marked for the Wasm room oracle
-/// (specs/021 research R-01). Test-only: without the `room-oracle` feature
-/// [`room_mark::reserved`] is an empty inline function.
+/// The engine's reserve-and-release rooms and fallible growths, marked for
+/// the Wasm room oracle (specs/021 research R-01). Test-only: without the
+/// `room-oracle` feature the marks are empty inline functions.
 #[doc(hidden)]
 pub mod room_mark;

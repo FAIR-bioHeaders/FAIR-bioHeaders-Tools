@@ -93,10 +93,9 @@ Expected: green and, after the D1 PR, gating (SC-010).
 ## 8. Phase close
 
 - `crates/fair-bioheaders-tools-wasm/tests/data/room-oracle-baseline.json` is
-  `{"version":1,"entries":[]}`.
+  `{"version":1,"entries":[],"spent_block":[]}`.
 - No binding source contains a room constant or a room estimator (`grep -n "TREE_NODE\|json_room\|_tree(\|lines_room\|_ROOM\b\|_FIXED\b\|JSON_PER_\|options_room\|reserve_strip_call" crates/fair-bioheaders-tools-wasm/src/api.rs` finds
-  nothing; exact `try_reserve_exact` sizes of a buffer about to be filled are not estimates, nor is
-  `START_ROOM` in `abi.rs`, so the search is of `api.rs`; SC-005).
+  nothing; exact `try_reserve_exact` sizes of a buffer about to be filled are not estimates, SC-005).
 - No binding crate parses options, builds a document tree or matches engine errors to codes itself
   (`grep -n "serde_json::from_slice\|camel_document\|fn migrate_failure\|json_to_py" crates/fair-bioheaders-tools-capi/src crates/fair-bioheaders-tools-python/src crates/fair-bioheaders-tools-wasm/src`
   finds nothing for the in-scope operations; error-code matches such as PyO3's `migrate_err`

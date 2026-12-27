@@ -87,8 +87,21 @@ After instantiation the host calls `_initialize()` once.
   so a fallible reservation (a 64 KiB output buffer, say) cannot spend it
   and leave the failure nothing to be built from (review of #318, 0.9). The block is taken back after each
   call that returns a result, when memory allows (until then a call has
-  none). The host's buffers (`fh_alloc`) never use it. A whole-input SeqCol
-  reserves 256 KiB before it starts, for the same reason.
+  none). The host's buffers (`fh_alloc`) never use it.
+- Every call that returns a result begins with a room of a little over 4 KiB,
+  reserved and released (since specs/021 PR-11), and refuses at once when it
+  cannot be had, or when the emergency block is spent and cannot be taken
+  back: `FH_E_RANGE`, "memory ran out before the call began", from a fixed
+  result that needs no memory. Such a call touched nothing: a stream it was
+  given stays as it was, and the same call works once memory is free. This is
+  the one `FH_E_RANGE` after which a stream goes on (any stream; also a
+  chunked SeqCol, whose feeds otherwise answer `need-more` and leave running
+  out to `finish`). A buffer that grows with the input grows fallibly, with 8
+  KiB still free after it for the framer's few bytes and an error's message
+  (`strip::small_room`); without them the buffer is given back and the call is
+  the ordinary `FH_E_RANGE`. A SeqCol, whole or chunked, reserves 256 KiB
+  before it starts (chunked: at `fh_seqcol_stream_new`), and room for its
+  level-1 digests and its document at the end.
 - Making a gzip/BGZF decoder (at the first bytes of a gzip input, in every
   call and stream that reads one) is `FH_E_RANGE` when it does not fit,
   never a trap (T088, Tools#310); this is the decoder's construction, not
@@ -442,7 +455,7 @@ reserved and released before each feed, each window, the finish and after
 each growth of a length list (for what those steps allocate infallibly: the
 gzip decoder, a record name in a message, the framer's few bytes, the
 result), so memory that runs out is `FH_E_RANGE`, never a verdict, and
-never a trap unless the allocator's 64 KiB emergency block is already spent and almost nothing (under about 1 KiB) is left free (the emergency block above; README, Limits). A failure finishes only that stream: later feeds and `finish`
+never a trap. A failure finishes only that stream (but for a feed refused before it began, above): later feeds and `finish`
 are `FH_E_STATE`, `fh_stream_free` releases it, other streams and the
 instance are unaffected. A stream cannot continue after `FH_E_RANGE` (its
 state is mid-window). A chunk the host cannot copy in (`fh_alloc` returns

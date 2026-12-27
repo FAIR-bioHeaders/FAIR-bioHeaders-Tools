@@ -101,7 +101,9 @@ room (a real miss); `FH_E_RANGE` means a fallible one.
 `spent_block` (`[{ export, fix_in }]`) lists the exports that trap when called with the emergency
 block spent and memory full; the Node test requires exactly these. Empty from PR-08 on.
 
-Rules: a violation not listed, or past its entry's `max_excess`, fails the run; a trap under the
+Since PR-11 the file is empty and the harnesses require it to be, so any violation fails.
+
+Rules until then: a violation not listed, or past its entry's `max_excess`, fails the run; a trap under the
 probe fails unless its entry says `"trap": true`, and a `"trap": true` entry that never traps
 fails the CI check; an entry neither the Node nor the Chicory lane saw fails the CI check ("stale
 entry: delete it"; `ci/room-oracle-check.mjs`, which also fails when either lane wrote nothing);

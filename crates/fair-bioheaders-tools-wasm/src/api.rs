@@ -568,7 +568,7 @@ pub fn strip_stream_new(engine: &Engine, c: i32) -> Result<StripStream, Failure>
 
 /// A strip stream call's memory (review of #318, P2-2): the payload buffer
 /// sized fallibly before the call, then the working room beside it.
-fn reserve_strip_call(stripper: &mut Stripper, chunk: &[u8]) -> Result<(), Failure> {
+fn strip_call_room(stripper: &mut Stripper, chunk: &[u8]) -> Result<(), Failure> {
     if !cfg!(target_arch = "wasm32") {
         return Ok(());
     }
@@ -601,7 +601,7 @@ pub fn strip_stream_feed(
     let Some(stripper) = stream.stripper.as_mut() else {
         return Ok((consumed_json("rejected", 0)?, Vec::new()));
     };
-    reserve_strip_call(stripper, chunk)?;
+    strip_call_room(stripper, chunk)?;
     let mut out = Vec::new();
     match stripper.feed(chunk, &mut out) {
         Ok(n) => Ok((consumed_json("need-more", n)?, out)),
@@ -630,7 +630,7 @@ pub fn strip_stream_finish(stream: StripStream) -> Result<(String, Vec<u8>), Fai
             Vec::new(),
         ));
     };
-    reserve_strip_call(&mut stripper, &[])?;
+    strip_call_room(&mut stripper, &[])?;
     let mut out = Vec::new();
     match stripper.end(&mut out) {
         Ok(summary) => Ok((stripped_json(&summary)?, out)),
