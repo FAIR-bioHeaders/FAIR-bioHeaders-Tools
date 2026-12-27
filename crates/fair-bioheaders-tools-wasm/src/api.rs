@@ -584,8 +584,9 @@ pub fn strip_stream_feed(
             diagnostic,
             written_bytes,
         }) => {
+            let rejected = rejected_json(&diagnostic, written_bytes)?;
             stream.stripper = None;
-            stream.rejected = Some(rejected_json(&diagnostic, written_bytes)?);
+            stream.rejected = Some(rejected);
             Ok((consumed_json("rejected", 0)?, out))
         }
         Err(StripError::Engine(e)) => Err(e.into()),
@@ -1320,10 +1321,11 @@ impl CombineStream {
     /// A failure of the engine stream: a rejection is kept (`Ok(None)`),
     /// anything else is a call failure.
     fn settle(&mut self, error: CombineError) -> Result<(), Failure> {
-        self.stream = None;
         match error {
             CombineError::Rejected(d) => {
-                self.rejected = Some(rejected_written(&d)?);
+                let rejected = rejected_written(&d)?;
+                self.stream = None;
+                self.rejected = Some(rejected);
                 Ok(())
             }
             CombineError::OutOfMemory(m) => Err(Failure::new(rc::RANGE, m)),

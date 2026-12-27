@@ -141,7 +141,9 @@ fn report_family_documents() {
     fn same(what: &str, doc: &impl Walk) -> Json {
         let value = tree(doc);
         assert_eq!(text(doc, KeyStyle::Snake), value.to_string(), "{what}");
-        text(doc, KeyStyle::Camel);
+        // The header's metadata and the limits' names are content.
+        let recased = recased_around(&value, &["metadata", "limits_applied"]);
+        assert_eq!(text(doc, KeyStyle::Camel), recased.to_string(), "{what}");
         value
     }
     let engine = engine();
@@ -264,8 +266,14 @@ fn report_family_documents() {
 
 /// `value` with every key in `camelCase`, by the C ABI's rule.
 fn recased(value: &Json) -> Json {
+    recased_around(value, &[])
+}
+
+/// [`recased`], with what the members named in `content` hold as it is: a
+/// document's content keeps its keys.
+fn recased_around(value: &Json, content: &[&str]) -> Json {
     match value {
-        Json::Array(items) => items.iter().map(recased).collect(),
+        Json::Array(items) => items.iter().map(|v| recased_around(v, content)).collect(),
         Json::Object(items) => items
             .iter()
             .map(|(k, v)| {
@@ -276,7 +284,15 @@ fn recased(value: &Json) -> Json {
                     key.extend(chars.next().into_iter().flat_map(char::to_uppercase));
                     key.push_str(chars.as_str());
                 }
-                (key, recased(v))
+                let kept = content.contains(&k.as_str());
+                (
+                    key,
+                    if kept {
+                        v.clone()
+                    } else {
+                        recased_around(v, content)
+                    },
+                )
             })
             .collect(),
         other => other.clone(),
