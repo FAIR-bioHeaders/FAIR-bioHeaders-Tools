@@ -37,6 +37,7 @@ use crate::engine::{Engine, EngineError, LimitKind, Operation};
 use crate::framing::{Kind, is_gff3_version_line};
 use crate::gzip::DecoderMemory;
 use crate::report::{Diagnostic, Layer, Report, Severity};
+use crate::room_mark::TryGrow;
 use crate::serialize::{self, SerializeError};
 use crate::strip::{
     Cleanup, ReservingStripError, StripError, StripPump, descriptor_path, open_descriptor,
@@ -333,7 +334,7 @@ impl Stamp {
         let header = self.header(checksum)?;
         let mut check = Vec::new();
         if check
-            .try_reserve_exact(lead.len().saturating_add(header.len()))
+            .try_grow_exact(lead.len().saturating_add(header.len()))
             .is_err()
         {
             return Err(CombineError::OutOfMemory(format!(
@@ -1274,7 +1275,7 @@ impl Engine {
             // the placeholder header, the same length, so this reserves
             // nothing unless the lengths differ.
             let end = output.len();
-            if output.try_reserve_exact(header.len()).is_err() {
+            if output.try_grow_exact(header.len()).is_err() {
                 let needed = end.saturating_add(header.len());
                 drop(output);
                 return Err(out_of_memory(needed, 0));
@@ -2085,7 +2086,7 @@ impl Write for LeadSink {
                 self.unended = Vec::new();
             } else {
                 // Still open: all of `data` is line 1.
-                if self.unended.try_reserve(data.len()).is_err() {
+                if self.unended.try_grow(data.len()).is_err() {
                     self.out_of_memory = true;
                     return Err(std::io::ErrorKind::OutOfMemory.into());
                 }
@@ -2305,7 +2306,7 @@ impl<W: Write> Pass<W> {
             self.lead = Vec::new();
             return Ok(());
         }
-        if self.fallible && self.lead.try_reserve(bytes.len()).is_err() {
+        if self.fallible && self.lead.try_grow(bytes.len()).is_err() {
             self.out_of_memory = true;
             return Err(stream_out_of_memory());
         }
@@ -2684,8 +2685,8 @@ impl Write for OutputBuffer {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         // Beyond the presized room (rare): amortized growth, or exactly
         // what is needed when that does not fit.
-        if self.bytes.try_reserve(data.len()).is_err()
-            && self.bytes.try_reserve_exact(data.len()).is_err()
+        if self.bytes.try_grow(data.len()).is_err()
+            && self.bytes.try_grow_exact(data.len()).is_err()
         {
             self.out_of_memory = true;
             return Err(std::io::Error::other("out of memory"));
@@ -2972,7 +2973,7 @@ fn presize(
     budget: usize,
 ) -> Result<(), CombineError> {
     let bytes = output_bound(pass, first, rest, budget);
-    if pass.writer().bytes.try_reserve_exact(bytes).is_err() {
+    if pass.writer().bytes.try_grow_exact(bytes).is_err() {
         pass.writer().out_of_memory = true;
         return Err(stream_out_of_memory());
     }
@@ -3005,7 +3006,7 @@ fn drain(released: &mut Vec<u8>, out: &mut Vec<u8>) -> Result<(), CombineError> 
     if out.is_empty() {
         *out = released;
     } else {
-        if out.try_reserve(released.len()).is_err() {
+        if out.try_grow(released.len()).is_err() {
             return Err(stream_out_of_memory());
         }
         out.extend_from_slice(&released);

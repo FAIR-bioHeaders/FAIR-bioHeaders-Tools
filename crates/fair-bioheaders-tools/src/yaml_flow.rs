@@ -42,6 +42,7 @@
 //! as without it (the same sizes, in the same order), so a read that fits
 //! does not move in memory.
 
+use crate::room_mark::TryGrow;
 use std::collections::HashMap;
 
 /// PyYAML's white space and line breaks, plus the end of the text (`\0`).
@@ -216,7 +217,7 @@ fn grow<T>(items: &mut Vec<T>, fallible: bool) -> Result<(), Halt> {
     if !fallible || items.len() < items.capacity() {
         return Ok(());
     }
-    if !refuse::growth() && items.try_reserve(1).is_ok() {
+    if !refuse::growth() && items.try_grow(1).is_ok() {
         return Ok(());
     }
     let wanted = items.capacity().saturating_mul(2).max(4);
@@ -232,7 +233,7 @@ fn room_for(out: &mut String, more: usize, fallible: bool) -> Result<(), Halt> {
     if !fallible || out.capacity() - out.len() >= more {
         return Ok(());
     }
-    if !refuse::growth() && out.try_reserve(more).is_ok() {
+    if !refuse::growth() && out.try_grow(more).is_ok() {
         return Ok(());
     }
     Err(Halt::OutOfMemory(out.len().saturating_add(more)))
@@ -259,7 +260,7 @@ fn copy(value: &str, fallible: bool) -> Result<String, Halt> {
         return Ok(value.to_owned());
     }
     let mut out = String::new();
-    if !value.is_empty() && (refuse::growth() || out.try_reserve_exact(value.len()).is_err()) {
+    if !value.is_empty() && (refuse::growth() || out.try_grow_exact(value.len()).is_err()) {
         return Err(Halt::OutOfMemory(value.len()));
     }
     out.push_str(value);

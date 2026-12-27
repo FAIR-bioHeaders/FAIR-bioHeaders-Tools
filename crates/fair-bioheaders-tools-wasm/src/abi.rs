@@ -773,28 +773,8 @@ pub unsafe extern "C" fn fh_seqcol_bytes(e: u32, p: *const u8, n: usize) -> u32 
     }
     json_only(engine(e).and_then(|engine| {
         let input = unsafe { bytes(p, n) }?;
-        start_room()?;
         api::seqcol_bytes(&engine, input)
     }))
-}
-
-/// Working room a whole-input SeqCol reserves and releases before it starts
-/// (review of #315): its collection is allocated fallibly, but its first
-/// small allocations are not, so with almost nothing left beside the input
-/// the call is `FH_E_RANGE` rather than a trap.
-const START_ROOM: usize = 256 << 10;
-
-fn start_room() -> Result<(), Failure> {
-    let mut room = Vec::<u8>::new();
-    oracle::try_room(&mut room, START_ROOM, "start").map_err(|_| {
-        Failure::new(
-            rc::RANGE,
-            format!(
-                "memory ran out reserving room to start ({START_ROOM} bytes); use a host with \
-                 more memory"
-            ),
-        )
-    })
 }
 
 /// Start a chunked SeqCol; the stream is `fh_result_handle` of the result.

@@ -34,6 +34,7 @@
 use crate::Container;
 use crate::engine::Engine;
 use crate::report::Diagnostic;
+use crate::room_mark::TryGrow;
 use crate::strip::{StripError, StripPump};
 use crate::value::{Number, Value};
 use std::io::{Read, Write};
@@ -200,7 +201,7 @@ fn room() -> bool {
 /// Push `length` onto `list`, growing it fallibly (amortized doubling, as
 /// `Vec::push`), with [`ROOM`] still free after a growth.
 fn push_length(list: &mut Vec<u64>, length: u64) -> Result<(), Stop> {
-    if list.len() == list.capacity() && (list.try_reserve(1).is_err() || !room()) {
+    if list.len() == list.capacity() && (list.try_grow(1).is_err() || !room()) {
         return Err(Stop::OutOfMemory);
     }
     list.push(length);
@@ -545,11 +546,9 @@ impl Write for Sink {
                 .saturating_mul(2)
                 .min(SINK_BYTES)
                 .max(needed);
-            if self
-                .held
-                .try_reserve_exact(target - self.held.len())
-                .is_err()
-            {
+            // With the working room still free after it, as for a length
+            // list: the growth may have taken the room reserved before.
+            if self.held.try_grow_exact(target - self.held.len()).is_err() || !room() {
                 self.out_of_memory = true;
                 return Err(sink_stopped());
             }

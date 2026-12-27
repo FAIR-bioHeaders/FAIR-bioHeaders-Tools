@@ -33,6 +33,7 @@
 //! in block scalar"). PyYAML accepts both.
 
 use crate::diagnostics::Code;
+use crate::room_mark::TryGrow;
 use crate::value::{Number, Value};
 use saphyr_parser::{Event, Parser, ScalarStyle, Span};
 use std::sync::OnceLock;
@@ -1253,14 +1254,14 @@ impl<'a> PyScan<'a> {
         let mut chars = Vec::new();
         if let Some(first) = iter.next() {
             let initial = iter.size_hint().0.saturating_add(1).max(4);
-            if crate::yaml_flow::refuse::growth() || chars.try_reserve_exact(initial).is_err() {
+            if crate::yaml_flow::refuse::growth() || chars.try_grow_exact(initial).is_err() {
                 return Err(refused(self, initial));
             }
             chars.push(first);
             while let Some(c) = iter.next() {
                 if chars.len() == chars.capacity() {
                     let more = iter.size_hint().0.saturating_add(1);
-                    if crate::yaml_flow::refuse::growth() || chars.try_reserve(more).is_err() {
+                    if crate::yaml_flow::refuse::growth() || chars.try_grow(more).is_err() {
                         return Err(refused(self, chars.len().saturating_add(more)));
                     }
                 }

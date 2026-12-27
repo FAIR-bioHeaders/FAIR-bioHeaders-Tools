@@ -298,6 +298,12 @@ mod on {
 
     /// A block taken from the system allocator at `ptr`.
     pub(crate) fn taken(layout: Layout, ptr: *mut u8) {
+        last_is(layout, ptr);
+        grow(chunk(layout));
+    }
+
+    /// Remember the block about to be counted, and the segment before it.
+    fn last_is(layout: Layout, ptr: *mut u8) {
         let seg = SEGMENT.get();
         LAST.set(seg.map(|s| Last {
             ptr: ptr as usize,
@@ -309,7 +315,6 @@ mod on {
             excess: s.excess,
             overran: s.overran,
         }));
-        grow(chunk(layout));
     }
 
     /// The engine's mark (`fair_bioheaders_tools::room_mark`): the block
@@ -321,6 +326,31 @@ mod on {
                 LAST.set(Some(last));
             }
         }
+    }
+
+    /// The engine's other mark (`room_mark::TryGrow`): the block just taken,
+    /// at `at`, was asked for fallibly and had. It is no overrun: without it
+    /// the call fails with its error. It proves memory for what is live now
+    /// and no more, so once it has used up the room, whatever the call then
+    /// allocates infallibly is one.
+    fn grown(at: usize, bytes: usize) {
+        let Some(last) = LAST.take() else {
+            return;
+        };
+        let Some(mut s) = SEGMENT.get() else {
+            return;
+        };
+        if last.ptr != at || last.size != bytes {
+            return;
+        }
+        let live = LIVE.get();
+        s.peak = last.peak.max(live);
+        s.crossing = last.crossing;
+        s.at = last.at;
+        s.excess = last.excess;
+        s.overran = last.overran;
+        s.ceiling = s.ceiling.max(live);
+        SEGMENT.set(Some(s));
     }
 
     /// A block given back to the system allocator.
@@ -366,9 +396,10 @@ mod on {
     /// A block reallocated. Grown: the new block taken before the old is
     /// given back (its peak, even when dlmalloc grows it in place). Shrunk:
     /// dlmalloc shrinks a block in place, so only the tail is given back.
-    pub(crate) fn reallocated(old: Layout, new: Layout) {
+    pub(crate) fn reallocated(old: Layout, new: Layout, ptr: *mut u8) {
         LAST.set(None);
         if new.size() > old.size() {
+            last_is(new, ptr);
             grow(chunk(new));
         }
         LIVE.set(LIVE.get().saturating_sub(chunk(old)));
@@ -382,7 +413,7 @@ mod on {
     /// reservation is measured too.
     pub(crate) fn enter(export: &'static str) {
         close();
-        fair_bioheaders_tools::room_mark::set_hook(marked);
+        fair_bioheaders_tools::room_mark::set_hooks(marked, grown);
         EXPORT.set(export);
         ROOM.set(NO_ROOM_YET);
         reserved(0, NO_ROOM_YET);
@@ -520,7 +551,7 @@ mod off {
     #[inline(always)]
     pub(crate) fn given_back(_: Layout, _: *mut u8) {}
     #[inline(always)]
-    pub(crate) fn reallocated(_: Layout, _: Layout) {}
+    pub(crate) fn reallocated(_: Layout, _: Layout, _: *mut u8) {}
     #[inline(always)]
     pub(crate) fn refuse(_: Layout) -> bool {
         false
@@ -595,7 +626,7 @@ pub(crate) mod sys {
         }
         let q = unsafe { System.realloc(p, layout, new_size) };
         if !q.is_null() {
-            super::reallocated(layout, new);
+            super::reallocated(layout, new, q);
         }
         q
     }

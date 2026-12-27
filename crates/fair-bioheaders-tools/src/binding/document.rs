@@ -10,6 +10,7 @@
 use super::failure::{Failure, code};
 use super::room::{Reserve, RoomPlan};
 pub use crate::migrate::document::{ErrorDocument, LedgerDocument, MigrationDocument};
+use crate::room_mark::TryGrow;
 use crate::value::{Number, Value};
 use std::fmt::Write as _;
 
@@ -383,7 +384,7 @@ fn write_counted(doc: &impl Walk, form: Form, bytes: u64) -> Result<Vec<u8>, Fai
     let mut out: Vec<u8> = Vec::new();
     let fits = usize::try_from(bytes)
         .ok()
-        .filter(|&n| out.try_reserve_exact(n).is_ok());
+        .filter(|&n| out.try_grow_exact(n).is_ok());
     let Some(size) = fits else {
         return Err(Failure::new(
             code::RANGE,

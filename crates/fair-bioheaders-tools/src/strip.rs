@@ -63,6 +63,7 @@ use crate::engine::{Engine, EngineError, LimitKind};
 use crate::framing::{Framer, FramingError, Kind, Part};
 use crate::gzip;
 use crate::report::Diagnostic;
+use crate::room_mark::TryGrow;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -393,7 +394,7 @@ impl<W: Write> StripPump<W> {
         let needed = held.len() + bytes.len();
         if needed > held.capacity() {
             let target = held.capacity().saturating_mul(2).min(size).max(needed);
-            if held.try_reserve_exact(target - held.len()).is_err() {
+            if held.try_grow_exact(target - held.len()).is_err() || !small_room() {
                 self.out_of_memory = true;
                 return Err(StripError::Engine(EngineError::Internal {
                     message: "memory ran out holding a window of the input".to_owned(),
@@ -516,8 +517,7 @@ impl<W: Write> StripPump<W> {
                 if let Some(lines) = kept {
                     let mut copy = Vec::new();
                     if fallible
-                        && (copy.try_reserve_exact(line.len()).is_err()
-                            || lines.try_reserve(1).is_err())
+                        && (copy.try_grow_exact(line.len()).is_err() || lines.try_grow(1).is_err())
                     {
                         kept_out_of_memory = true;
                         *kept = None;
@@ -632,7 +632,7 @@ struct ReservingVec {
 
 impl Write for ReservingVec {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        if self.bytes.try_reserve(data.len()).is_err() {
+        if self.bytes.try_grow(data.len()).is_err() {
             self.out_of_memory = true;
             return Err(std::io::ErrorKind::OutOfMemory.into());
         }
@@ -685,7 +685,7 @@ impl Engine {
     ) -> Result<(Vec<u8>, StripSummary), ReservingStripError> {
         let wanted = payload_bound.saturating_add(spare);
         let mut bytes = Vec::new();
-        if fail || bytes.try_reserve_exact(wanted).is_err() {
+        if fail || bytes.try_grow_exact(wanted).is_err() {
             return Err(ReservingStripError::OutOfMemory {
                 output: wanted,
                 room: 0,
@@ -830,7 +830,7 @@ impl Engine {
         )
         .map_err(StripBytesError::Strip)?
         .fallible();
-        if fail || pump.writer.bytes.try_reserve_exact(bound).is_err() {
+        if fail || pump.writer.bytes.try_grow_exact(bound).is_err() {
             drop(pump);
             return Err(StripBytesError::OutOfMemory(payload_out_of_memory_message(
                 bound, 0,
@@ -887,6 +887,17 @@ pub(crate) fn reserve_and_release(bytes: usize) -> bool {
         crate::room_mark::reserved(bytes);
     }
     had
+}
+
+/// What must still be free after a buffer that grows with the input took its
+/// memory (Wasm only, where memory only grows): the framer's few bytes, an
+/// error's message and its box. The growth may have taken what the call
+/// reserved for them.
+const SMALL_ROOM: usize = 8 << 10;
+
+/// Whether [`SMALL_ROOM`] is free (always, natively).
+pub(crate) fn small_room() -> bool {
+    !crate::combine::room::RESERVED || reserve_and_release(SMALL_ROOM)
 }
 
 /// Why [`Engine::try_strip_bytes`] returned no payload.
@@ -1593,7 +1604,7 @@ impl Stripper {
         let bound =
             presize_bound(pump.compressed_with(chunk), budget, chunk.len()).saturating_add(16);
         let more = bound.saturating_sub(pump.writer.bytes.len());
-        pump.writer.bytes.try_reserve_exact(more).is_ok()
+        pump.writer.bytes.try_grow_exact(more).is_ok()
     }
 }
 

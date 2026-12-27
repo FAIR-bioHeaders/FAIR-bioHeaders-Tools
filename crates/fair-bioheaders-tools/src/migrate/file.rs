@@ -41,6 +41,7 @@ use crate::diagnostics::Code;
 use crate::engine::{Container, Engine, EngineError, LimitKind, Operation, Progress, VerifyError};
 use crate::framing::Kind;
 use crate::report::{Diagnostic, Layer, LayerStatus, Report, Severity};
+use crate::room_mark::TryGrow;
 use crate::strip::{StripError, StripPump};
 use crate::value::Value;
 use std::borrow::Cow;
@@ -216,7 +217,7 @@ impl Write for Held {
             self.buffer = Vec::new();
             return Ok(data.len());
         }
-        if self.buffer.try_reserve(data.len()).is_err() {
+        if self.buffer.try_grow(data.len()).is_err() {
             self.out_of_memory = true;
             return Err(std::io::ErrorKind::OutOfMemory.into());
         }
@@ -426,7 +427,7 @@ impl<'o> Core<'o> {
                 if raw.len() as u64 + piece.len() as u64 > metadata_cap {
                     // Past the limit: the source read refuses it.
                     h.raw = None;
-                } else if raw.try_reserve(piece.len()).is_err() {
+                } else if raw.try_grow(piece.len()).is_err() {
                     return Err(MigrateError::out_of_memory(
                         "memory ran out holding the metadata input",
                     ));
@@ -1070,7 +1071,7 @@ impl<'o> Core<'o> {
                 if (digest.finish(), length) != expected {
                     return Ok(input_changed(m));
                 }
-                if out.try_reserve(output.len()).is_err() {
+                if out.try_grow(output.len()).is_err() {
                     return Err(MigrateError::out_of_memory(
                         "memory ran out releasing the migrated document",
                     ));
@@ -1334,8 +1335,7 @@ fn decompressed<'r>(engine: &Engine, raw: &'r [u8]) -> Result<Cow<'r, str>, Migr
             .map_err(|e| MigrateError::out_of_memory(e.out_of_memory_message()))?;
         let mut out: Vec<u8> = Vec::new();
         let pushed = decoder.push(raw, &mut |piece: &[u8]| {
-            if out.len() as u64 + piece.len() as u64 > cap || out.try_reserve(piece.len()).is_err()
-            {
+            if out.len() as u64 + piece.len() as u64 > cap || out.try_grow(piece.len()).is_err() {
                 return Err(());
             }
             out.extend_from_slice(piece);
@@ -1375,7 +1375,7 @@ fn provisional_record(
 ) -> Result<Option<Value>, MigrateError> {
     let size = lines.iter().map(|(l, _)| l.len()).sum::<usize>() + lead.len();
     let mut block = Vec::new();
-    if block.try_reserve_exact(size).is_err() {
+    if block.try_grow_exact(size).is_err() {
         return Err(MigrateError::out_of_memory(
             "memory ran out reading the header block",
         ));
@@ -1649,7 +1649,7 @@ impl Engine {
                     // with a trailing NUL (the C ABI) does not copy it.
                     let mut output = Vec::new();
                     if output
-                        .try_reserve_exact(
+                        .try_grow_exact(
                             usize::try_from(size)
                                 .unwrap_or(usize::MAX)
                                 .saturating_add(1),
@@ -1838,7 +1838,7 @@ impl Engine {
 /// Append `piece` to `output` (presized; grown fallibly past that), then
 /// clear it.
 fn extend(output: &mut Vec<u8>, piece: &mut Vec<u8>) -> Result<(), MigrateError> {
-    if output.try_reserve(piece.len()).is_err() {
+    if output.try_grow(piece.len()).is_err() {
         return Err(MigrateError::out_of_memory(
             "memory ran out holding the migrated output in memory",
         ));

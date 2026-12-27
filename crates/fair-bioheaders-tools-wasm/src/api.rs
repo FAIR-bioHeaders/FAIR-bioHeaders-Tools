@@ -34,6 +34,7 @@ use fair_bioheaders_tools::header_report::container_for_name as name_container;
 use fair_bioheaders_tools::migrate::MigrateStream as EngineMigrateStream;
 use fair_bioheaders_tools::migrate::{MigrateError, MigratePhase, MigrateStatus, Migration};
 use fair_bioheaders_tools::report::Provenance;
+use fair_bioheaders_tools::room_mark::TryGrow;
 use fair_bioheaders_tools::{
     Capabilities, CombineError, Combined, Container, Converted, Diagnostic, Engine, EngineError,
     GenomeInput, HeaderReportTryError, Operation, ParentInput, ParentLinkError, ParentLinkOptions,
@@ -128,7 +129,7 @@ impl Failure {
 
     fn json_with(&self, document: Option<&str>) -> Option<String> {
         let mut out = Vec::new();
-        out.try_reserve_exact(self.json_bytes(document)?).ok()?;
+        out.try_grow_exact(self.json_bytes(document)?).ok()?;
         layer::document::each_piece(&FailureHead(self), |piece| out.extend_from_slice(piece));
         if let Some(document) = document {
             out.pop();
@@ -671,6 +672,8 @@ fn seqcol_json(result: Result<SeqCol, SeqColError>) -> Result<String, Failure> {
             ),
         ));
     }
+    // The digests; the collection may have used the room before.
+    room(&RoomPlan::call("digest the sequence collection")).map_err(plain)?;
     let doc = SeqColDocument::new(&result).expect("a call failure was returned above");
     document(&doc, "write the SeqCol document").map_err(|mut f| {
         if f.code == rc::RANGE {
@@ -683,6 +686,9 @@ fn seqcol_json(result: Result<SeqCol, SeqColError>) -> Result<String, Failure> {
 /// `fh_engine_seqcol_bytes`: the GA4GH sequence collection of a FASTA held
 /// whole (its FHR header skipped, gzip/BGZF decoded).
 pub fn seqcol_bytes(engine: &Engine, data: &[u8]) -> Result<String, Failure> {
+    // The collection grows fallibly, but its first small blocks and the gzip
+    // decoder do not (review of #315).
+    room(&RoomPlan::chunk("start")).map_err(plain)?;
     seqcol_json(engine.seqcol_bytes(data))
 }
 
@@ -763,7 +769,7 @@ pub fn seqcol_stream_new(engine: &Engine) -> Result<SeqColStream, Failure> {
     let reserve = || {
         let mut buffer = Vec::new();
         buffer
-            .try_reserve_exact(Stripper::DEFAULT_OUTPUT_BUDGET + Stripper::MAX_STEP_OUTPUT)
+            .try_grow_exact(Stripper::DEFAULT_OUTPUT_BUDGET + Stripper::MAX_STEP_OUTPUT)
             .map(|()| buffer)
             .map_err(|_| {
                 Failure::new(
@@ -776,6 +782,8 @@ pub fn seqcol_stream_new(engine: &Engine) -> Result<SeqColStream, Failure> {
     // Its header block grows fallibly too, as in every other stream.
     let mut stripper = stripper.fallible();
     let mut primed = reserve()?;
+    // The strip stage's and the digester's own small blocks.
+    room(&RoomPlan::chunk("read the sequences in chunks")).map_err(plain)?;
     // An empty feed hands `primed` to the strip stage.
     stripper.feed(&[], &mut primed).map_err(|e| match e {
         StripError::Engine(e) => Failure::from(e),
@@ -1605,7 +1613,7 @@ pub fn migrate_stream_hash_end(stream: &mut MigrateStream) -> Result<String, Fai
             let bytes = head.len() + document.len() + 1;
             let plan = RoomPlan::text("hand the migrate document to the host", Some(bytes));
             let mut out = Vec::new();
-            if room(&plan).is_err() || out.try_reserve_exact(bytes).is_err() {
+            if room(&plan).is_err() || out.try_grow_exact(bytes).is_err() {
                 let error = MigrateError::out_of_memory(
                     "memory ran out handing the migrate document to the host",
                 );
@@ -1894,7 +1902,7 @@ pub fn fhgm_check_models<'a, P: Predecessors<'a> + ?Sized>(
         predecessors.get(i)?;
     }
     let mut views: Vec<&[u8]> = Vec::new();
-    if views.try_reserve_exact(count).is_err() {
+    if views.try_grow_exact(count).is_err() {
         return Err(Failure::new(
             rc::RANGE,
             format!(

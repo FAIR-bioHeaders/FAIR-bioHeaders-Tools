@@ -10,6 +10,7 @@
 //! scalar rules from [`crate::yaml`]), run only on a text the reader has
 //! already read. It changes nothing the reader decides.
 
+use crate::room_mark::TryGrow;
 use crate::yaml::{closing_quote, is_break, parent_indent, pyyaml_block_scalar};
 use saphyr_parser::{Event, Parser, ScalarStyle};
 
@@ -96,7 +97,7 @@ pub(crate) struct OutOfMemory;
 pub(crate) fn scan(text: &str) -> Result<Styles, OutOfMemory> {
     let mut chars: Vec<char> = Vec::new();
     chars
-        .try_reserve_exact(text.chars().count())
+        .try_grow_exact(text.chars().count())
         .map_err(|_| OutOfMemory)?;
     chars.extend(text.chars());
     let mut styles = Styles::default();
@@ -113,8 +114,7 @@ pub(crate) fn scan(text: &str) -> Result<Styles, OutOfMemory> {
                     // Fallible, as the character table: a document of many
                     // anchored scalars is bounded by the text, not by us.
                     let mut copy = String::new();
-                    copy.try_reserve_exact(value.len())
-                        .map_err(|_| OutOfMemory)?;
+                    copy.try_grow_exact(value.len()).map_err(|_| OutOfMemory)?;
                     copy.push_str(&value);
                     anchors.try_reserve(1).map_err(|_| OutOfMemory)?;
                     anchors.insert(anchor, copy);

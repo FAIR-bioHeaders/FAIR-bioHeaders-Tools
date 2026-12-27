@@ -9,6 +9,7 @@
 use super::document::LedgerDocument;
 use super::{CallStep, CallSteps, MigrateError, UsageCode, every_step};
 use crate::engine::Engine;
+use crate::room_mark::TryGrow;
 use crate::value::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -143,7 +144,7 @@ fn merge_oom(n: usize) -> MigrateError {
 /// `s` copied, or `None` when memory runs out.
 fn try_clone(s: &str) -> Option<String> {
     let mut out = String::new();
-    out.try_reserve_exact(s.len()).ok()?;
+    out.try_grow_exact(s.len()).ok()?;
     out.push_str(s);
     Some(out)
 }
@@ -163,7 +164,7 @@ fn refusal(code: UsageCode, text: std::fmt::Arguments<'_>) -> MigrateError {
         return super::file::from_combine(e);
     }
     let mut message = String::new();
-    if message.try_reserve_exact(bytes).is_err() {
+    if message.try_grow_exact(bytes).is_err() {
         return MigrateError::out_of_memory(
             "memory ran out saying why the ledger entry is refused",
         );
@@ -455,13 +456,13 @@ impl Ledger {
         // memory leaves `self` as it was too (M12: never an abort).
         let n = other.entries.len();
         self.entries
-            .try_reserve(n)
+            .try_grow(n)
             .and_then(|()| self.by_old.try_reserve(n))
             .and_then(|()| self.by_new.try_reserve(n))
             .map_err(|_| merge_oom(n))?;
         // The map keys too, so no allocation is left inside the loop.
         let mut keys = Vec::new();
-        keys.try_reserve_exact(n).map_err(|_| merge_oom(n))?;
+        keys.try_grow_exact(n).map_err(|_| merge_oom(n))?;
         for (entry, _) in &other.entries {
             keys.push((
                 try_clone(&entry.old).ok_or_else(|| merge_oom(n))?,
