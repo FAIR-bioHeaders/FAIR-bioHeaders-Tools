@@ -1,23 +1,6 @@
 {
- "about": "What a binding gives today where it differs from cases.json. The runners require these exactly. A fix deletes its entry; none may be added (specs/021 T028, checked in review). python: engine errors lack the kind their exception class says (PR-13).",
+ "about": "What a binding gives where it differs from cases.json: nothing since specs/021 PR-13. The runners require these exactly, and none may be added.",
  "capi": {},
- "python": {
-  "engine/limit-over-its-default": {
-   "rc": 3,
-   "message": "limit yaml_depth = 100000 is above the specification value 64; use raise_limit"
-  },
-  "engine/limit-zero": {
-   "rc": 3,
-   "message": "limit header_bytes must be positive"
-  },
-  "engine/unknown-lane": {
-   "rc": 8,
-   "message": "draft lane \"no \\\"such\\\" \\u{1}\\u{7f}\u00e9\" is not available in profile \"family-1\""
-  },
-  "engine/unknown-profile": {
-   "rc": 8,
-   "message": "unknown profile \"no \\\"such\\\" \\u{1}\\u{7f}\u00e9\""
-  }
- },
+ "python": {},
  "wasm": {}
 }

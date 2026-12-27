@@ -7,6 +7,15 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **Python: an engine error's message names its kind**, as the C ABI's and the
+  Wasm module's do (specs/021 PR-13): `invalid argument: limit header_bytes
+  must be positive` was `limit header_bytes must be positive`. So do
+  `incompatible profile:`, `invalid state:`, `internal error:` and, for an I/O
+  error without an errno, `I/O error:`. The exception classes are the same.
+- **Python's migrate options, errors and results come from the shared layer**
+  (specs/021 PR-13); the results are unchanged. Memory that runs out writing a
+  migrate report's text or a merged ledger is `MemoryError`; until now the
+  process aborted or a `PanicException` was raised.
 - **The C ABI's JSON texts are counted and written once, in the shared layer**
   (specs/021 PR-12): the migrate report, error documents and ledger,
   `fh_result_json`, `fh_parentlinks_json`, the applied limits and a parent's

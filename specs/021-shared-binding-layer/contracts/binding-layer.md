@@ -66,7 +66,7 @@ compute room itself.
 | `MigrateError::Usage` | `FH_E_INVALID_ARGUMENT` | its M6.5 code | M9.2 |
 | `MigrateError::OutOfMemory` | `FH_E_RANGE` | none | M9.2 when it fits |
 | `MigrateError::Engine { error }` | `error`'s own code | none | M9.2 |
-| `EngineError::*`, `VerifyError::*`, `CombineError::*` (non-migrate) | as each binding maps it today, unchanged | as today | as today |
+| `EngineError::*`, `VerifyError::*`, `CombineError::*` (non-migrate) | as each binding maps it today, unchanged (PyO3's message names the kind since PR-13, as the others' do) | as today | as today |
 | a binding argument that never reaches the engine (unknown container, bad path) | `FH_E_INVALID_ARGUMENT` | `bad-options` | M9.2 (migrate) |
 | host misuse of a stream's state | `FH_E_STATE` | none | none |
 
@@ -94,8 +94,7 @@ stays (specs/020 T054a) and shows in the table:
 - when two parts are bad, PyO3 reports the first of `operations`, `edits`, `ledger`, and the others
   the first in the document (`part_expect`).
 
-Everything else that differs today is in `known-differences.json`, which the runners require
-exactly.
+Nothing else differs since PR-13: `known-differences.json` is empty, and the runners require that.
 
 ## BL-5 Room
 
