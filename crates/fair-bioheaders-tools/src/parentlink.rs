@@ -45,6 +45,7 @@ use crate::engine::{
     Engine, EngineError, InputSource, LimitKind, check_sources, guard, reopen_source,
 };
 use crate::report::{Diagnostic, Outcome, Report, Severity};
+use crate::room_mark::TryGrow;
 use crate::value::Value;
 use std::mem::size_of;
 
@@ -576,7 +577,7 @@ fn sniffed(input: &[u8]) -> Option<Container> {
     }
     let limit = crate::engine::SNIFF_LIMIT;
     let mut start: Vec<u8> = Vec::new();
-    start.try_reserve_exact(limit).ok()?;
+    start.try_grow_exact(limit).ok()?;
     let mut decoder = crate::gzip::Decoder::try_new().ok()?;
     let _ = decoder.push(input, &mut |piece: &[u8]| {
         let take = piece.len().min(limit - start.len());
@@ -672,10 +673,16 @@ impl Engine {
         guard(|| {
             self.check_parent_link_limits(count, |i| parent(i).label.len())?;
             let mut sources: Vec<ParentSource<'p>> = Vec::new();
-            if sources.try_reserve_exact(count).is_err() {
+            if sources.try_grow_exact(count).is_err() {
                 return Err(out_of_memory(
                     count.saturating_mul(size_of::<ParentSource<'_>>()),
                     "hold the parents' table",
+                ));
+            }
+            if !crate::strip::small_room_beside(&mut sources) {
+                return Err(out_of_memory(
+                    crate::strip::SMALL_ROOM,
+                    "begin beside the parents' table",
                 ));
             }
             sources.extend((0..count).map(|i| ParentSource::from(parent(i))));

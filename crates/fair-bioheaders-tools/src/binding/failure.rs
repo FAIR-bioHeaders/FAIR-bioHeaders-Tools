@@ -8,6 +8,7 @@
 use crate::engine::{Engine, EngineError};
 use crate::migrate::MigrateError;
 use crate::migrate::document::ErrorDocument;
+use crate::room_mark::TryGrow;
 use std::fmt::Write as _;
 
 /// The `FH_E_*` codes of `fhcore.h`, which the Wasm module returns too and
@@ -125,7 +126,7 @@ fn text_of(error: &dyn std::fmt::Display) -> String {
     // A `Display` that fails is a bug; what it wrote is still its text.
     let _ = write!(length, "{error}");
     let mut out = String::new();
-    if out.try_reserve_exact(length.0).is_ok() {
+    if out.try_grow_exact(length.0).is_ok() {
         let _ = write!(out, "{error}");
         return out;
     }

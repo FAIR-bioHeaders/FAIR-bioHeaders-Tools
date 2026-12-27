@@ -328,7 +328,7 @@ sweep("memory-4")("SeqCol when the module's memory runs out below the limit is F
       (e) =>
         e instanceof FhError &&
         e.code === 4 &&
-        /memory ran out computing the sequence collection at record \d+, below the seqcol_memory_bytes limit of (2147483648|3221225472) bytes.*use a host with more memory, or read the input in chunks if it was passed whole|does not fit in the module's memory/.test(e.message),
+        /memory ran out computing the sequence collection at record \d+, below the seqcol_memory_bytes limit of (2147483648|3221225472) bytes.*use a host with more memory, or read the input in chunks if it was passed whole|memory ran out reserving room to write the SeqCol document/.test(e.message),
       what,
     );
     // The stream reports it from finish.
@@ -472,7 +472,7 @@ test("a SeqCol document of 2^32 bytes or more is FH_E_RANGE, not a trap (review 
   const chunks = Array(720).fill(member);
   await assert.rejects(
     () => engine.seqcolChunks(chunks),
-    (e) => e instanceof FhError && e.code === 4 && /the SeqCol document of \d+ bytes does not fit/.test(e.message),
+    (e) => e instanceof FhError && e.code === 4 && /reserving room to write the SeqCol document/.test(e.message),
   );
   assert.equal(core.poisoned, false);
   assert.equal(engine.seqcol(new TextEncoder().encode(">s\nACGT\n")).status, "computed");
@@ -2394,24 +2394,32 @@ const piecesOf = (input, chunk) => Array.from({ length: Math.ceil(input.length /
 // One SeqCol stream fed `parts` (whose concatenation is `input`) on a fresh
 // instance, with all but `free` bytes beside the host's copy of part `at`
 // taken while that feed runs (and given back after it); `at` equal to the
-// number of parts takes all but `free` bytes through finish. Every feed must
-// answer "need-more" (a stream reports running out of memory from finish,
-// never from a feed) and never trap. The outcome is "same" (finish gives the
-// reference) or "range" (finish is FH_E_RANGE); afterwards the same instance
-// gives the reference again, whole and chunked.
+// number of parts takes all but `free` bytes through finish. A feed that
+// begins must answer "need-more" (a stream reports running out of memory
+// from finish, never from a feed) and never trap; one refused before it
+// began took nothing, and with the memory given back the same feed (or
+// finish) goes on and the stream gives the reference. The outcome is "same"
+// (finish gives the reference), "range" (finish is FH_E_RANGE) or "refused";
+// afterwards the same instance gives the reference again, whole and chunked.
+// `BEGIN`: a little more than the room every call begins with (4 KiB).
+const BEGIN = 4096 + 32;
+const REFUSED = /^memory ran out before the call began/;
 function seqcolAtEdge(module_, parts, input, reference, at, free, label) {
   const core = sweepCore(module_);
   const engine = core.engine();
   const s = engine.seqcolStream();
+  let refused = false;
   parts.forEach((part, i) => {
     const held = i === at ? leaveOnly(core, part.length + free) : [];
     try {
       assert.equal(s.feed(part), "need-more", label);
     } catch (e) {
-      assert.fail(`${label}: feed ${i}: ${e.code} ${e.message} (poisoned: ${core.poisoned})`);
+      refused = i === at && e.code === 4 && REFUSED.test(e.message) && !core.poisoned;
+      if (!refused) assert.fail(`${label}: feed ${i}: ${e.code} ${e.message} (poisoned: ${core.poisoned})`);
     } finally {
       if (!core.poisoned) for (const [p, n] of held) core.rawVoid("fh_free", p, n);
     }
+    if (refused && i === at) assert.equal(s.feed(part), "need-more", label);
   });
   const held = at === parts.length ? leaveOnly(core, free) : [];
   let outcome;
@@ -2421,10 +2429,15 @@ function seqcolAtEdge(module_, parts, input, reference, at, free, label) {
   } catch (e) {
     assert.equal(core.poisoned, false, `${label}: ${e.message}`);
     assert.ok(e instanceof FhError && e.code === 4, `${label}: ${e.code} ${e.message}`);
-    assert.match(e.message, /memory ran out computing the sequence collection at record \d+|the SeqCol document of \d+ bytes does not fit/, label);
+    assert.match(e.message, /memory ran out (computing the sequence collection at record \d+|reserving room to|before the call began)|the SeqCol document of \d+ bytes does not fit/, label);
     outcome = "range";
+    if (REFUSED.test(e.message)) refused = true;
   }
   if (!core.poisoned) for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+  if (refused) {
+    if (outcome === "range") assert.equal(s.finish().json, reference, label);
+    outcome = "refused";
+  }
   s.free();
   assert.equal(engine.seqcol(input).json, reference, label);
   const again = engine.seqcolStream();
@@ -2445,9 +2458,12 @@ sweep("memory-2")("a SeqCol stream fed a 64 KiB chunk of one long name with no m
   for (const chunk of [65536, 65400]) {
     const input = utf8(">" + "n".repeat(4 * chunk) + "\nACGT\n");
     const reference = load().engine().seqcol(input).json;
+    // Under the 4 KiB a call begins with, and just past them.
     for (let free = 0; free <= 64; free += 16) {
-      const label = `chunk ${chunk}, ${free} bytes free`;
-      assert.equal(seqcolAtEdge(module_, piecesOf(input, chunk), input, reference, 0, free, label), "range", label);
+      for (const [bytes, outcome] of [[free, "refused"], [BEGIN + free, "range"]]) {
+        const label = `chunk ${chunk}, ${bytes} bytes free`;
+        assert.equal(seqcolAtEdge(module_, piecesOf(input, chunk), input, reference, 0, bytes, label), outcome, label);
+      }
     }
   }
 });
@@ -2455,15 +2471,16 @@ sweep("memory-2")("a SeqCol stream fed a 64 KiB chunk of one long name with no m
 sweep("memory-2")("SeqCol streams of long names at every free-memory edge: FH_E_RANGE or the whole input's result, never a trap (Tools#320)", { skip }, () => {
   // Names of 64 KiB - 1, 256 KiB and 1 MiB + 1 bytes, in chunks of 64 KiB,
   // 65,400 bytes, 4 KiB and 1 MiB, with memory taken at the first, second,
-  // middle and last feed: from 0 to 256 bytes free in 16-byte steps, then
+  // middle and last feed: from 0 to 256 bytes free, below and past the room
+  // a call begins with, in 16-byte steps, then
   // around the emergency block and the room, up to 4 MiB, where the result
   // fits. Every attempt is the reference result byte for byte, whatever the
   // chunking, or FH_E_RANGE; the instance stays usable.
   const module_ = sweepModule();
   const frees = [];
-  for (let free = 0; free <= 256; free += 16) frees.push(free);
-  frees.push(4096, 2 ** 16, 2 ** 18 - 64, 2 ** 18, 2 ** 18 + 2 ** 16, 2 ** 20, 2 ** 22);
-  const tally = { same: 0, range: 0 };
+  for (let free = 0; free <= 256; free += 16) frees.push(BEGIN + free);
+  frees.push(0, 256, 4096, 2 ** 16, 2 ** 18 - 64, 2 ** 18, 2 ** 18 + 2 ** 16, 2 ** 20, 2 ** 22);
+  const tally = { same: 0, range: 0, refused: 0 };
   for (const nameLength of [2 ** 16 - 1, 2 ** 18, 2 ** 20 + 1]) {
     const input = utf8(">" + "n".repeat(nameLength) + " description\nACGT\n>b\nAC\n");
     const reference = load().engine().seqcol(input).json;
@@ -2497,12 +2514,27 @@ sweep("memory-3")("a SeqCol stream of names of at most 4 KiB with little memory 
   const second = utf8((">" + "n".repeat(3000) + "\nA\n").repeat(21) + ">abcdefg\nA\n".repeat(40));
   const input = new Uint8Array([...first, ...second]);
   const reference = load().engine().seqcol(input).json;
-  const tally = { same: 0, range: 0 };
+  // The room a call begins with (4 KiB) was not there then: the same steps
+  // past it, and a few below.
+  const tally = { same: 0, range: 0, refused: 0 };
+  for (const free of [0, 1200, 4000]) {
+    assert.equal(seqcolAtEdge(module_, [first, second], input, reference, 1, free, `${free} bytes free`), "refused");
+  }
   for (let free = 0; free <= 4000; free += 8) {
-    tally[seqcolAtEdge(module_, [first, second], input, reference, 1, free, `${free} bytes free`)] += 1;
+    tally[seqcolAtEdge(module_, [first, second], input, reference, 1, BEGIN + free, `${BEGIN + free} bytes free`)] += 1;
   }
   assert.equal(seqcolAtEdge(module_, [first, second], input, reference, 1, 2 ** 18, "256 KiB free"), "same");
-  console.log(`SeqCol names of 3,000 and 7 bytes, 0 to 4,000 bytes free: ${JSON.stringify(tally)}`);
+  console.log(`SeqCol names of 3,000 and 7 bytes, 0 to 4,000 bytes free past a call's first room: ${JSON.stringify(tally)}`);
+});
+
+sweep("memory-3")("a SeqCol feed of sequence only, with little memory free during it alone, costs nothing (spec 021 PR-11)", { skip }, () => {
+  const module_ = sweepModule();
+  const parts = [">chr1\nACGT\n", "ACGTACGTAC\n".repeat(300), "ACGTACGTAC\n".repeat(300), "ACGT\n"].map(utf8);
+  const input = new Uint8Array(Buffer.concat(parts));
+  const reference = load().engine().seqcol(input).json;
+  for (const free of [0, 2000, BEGIN, 4500, 6000, 8000, 8300, 12000]) {
+    assert.equal(seqcolAtEdge(module_, parts, input, reference, 2, free, `${free} bytes free`), free < 4096 ? "refused" : "same");
+  }
 });
 
 sweep("memory-3")("SeqCol streams of short names at every free-memory edge: FH_E_RANGE or the whole input's result, never a trap (review of #327)", { skip }, () => {
@@ -2514,9 +2546,11 @@ sweep("memory-3")("SeqCol streams of short names at every free-memory edge: FH_E
   // elsewhere, then up to 1 MiB.
   const module_ = sweepModule();
   const frees = [];
-  for (let free = 0; free <= 4096; free += free >= 1500 && free < 3500 ? 8 : 64) frees.push(free);
-  for (let free = 8192; free <= 2 ** 20; free *= 2) frees.push(free);
-  const tally = { same: 0, range: 0 };
+  // Past the room a call begins with, which was not there then.
+  for (let free = 0; free <= 4096; free += free >= 1500 && free < 3500 ? 8 : 64) frees.push(BEGIN + free);
+  frees.push(0, 2048);
+  for (let free = 16384; free <= 2 ** 20; free *= 2) frees.push(free);
+  const tally = { same: 0, range: 0, refused: 0 };
   const first = utf8(">a\nA\n".repeat(130));
   for (const [length, count] of [[4000, 16], [2000, 32], [1000, 63], [500, 126]]) {
     const second = utf8((">" + "n".repeat(length) + "\nA\n").repeat(count) + ">abcdefg\nA\n".repeat(40));
@@ -2548,8 +2582,11 @@ sweep("memory-3")("a SeqCol stream whose last records spend the emergency block 
   const input = new Uint8Array([...first, ...second]);
   const reference = load().engine().seqcol(input).json;
   assert.equal(JSON.parse(reference).status, "not-utf8");
-  const tally = { same: 0, range: 0 };
-  for (let free = 0; free <= 2048; free += free >= 960 && free < 1600 ? 8 : 64) {
+  const tally = { same: 0, range: 0, refused: 0 };
+  // Past the room a call begins with, which was not there then; and below.
+  const frees = [0, 1200, 16384, 32768];
+  for (let free = 0; free <= 2048; free += free >= 960 && free < 1600 ? 8 : 64) frees.push(BEGIN + free);
+  for (const free of frees) {
     tally[seqcolAtEdge(module_, [first, second], input, reference, 1, free, `${free} bytes free`)] += 1;
   }
   assert.equal(seqcolAtEdge(module_, [first, second], input, reference, 1, 2 ** 16, "64 KiB free"), "same");
@@ -2600,7 +2637,7 @@ sweep("memory-3")("SeqCol's finish and whole-input call across the point where m
         if (attempt(mid) === "same") hi = mid;
         else lo = mid;
       }
-      const tally = { same: 0, range: 0 };
+      const tally = { same: 0, range: 0, refused: 0 };
       for (let free = Math.max(0, hi - 4096); free <= hi + 512; free += free >= hi - 512 && free < hi ? 8 : 64) tally[attempt(free)] += 1;
       console.log(`SeqCol ${what}, ${mode}: its result from about ${hi} bytes free; edge ${JSON.stringify(tally)}`);
     }
@@ -3875,12 +3912,10 @@ function gzipDecoderSweep(which) {
     if (c.what === "seqcol stream") {
       for (let free = 40 << 10; free <= 120 << 10; free += 64) run(free);
       // Review of #329: the chunked SeqCol names what ran out; below its
-      // edge that is the gzip decoder. (Its other message, "(the strip
-      // stage's buffers)", needs a strip-stage buffer to fail after the
-      // decoder is made, which this input does not reach.)
+      // edge that is the gzip decoder. (Just past it the strip stage's
+      // buffers may lack their small room: "(the strip stage's buffers)".)
       const decoder = "memory ran out reading the input in chunks (the gzip decoder); use a host with more memory";
       assert.ok(messages.get(decoder) > 0, `seqcol stream: ${JSON.stringify([...messages])}`);
-      assert.ok(![...messages.keys()].some((m) => m.includes("strip stage's buffers")), `seqcol stream: ${JSON.stringify([...messages])}`);
     }
     assert.ok(seen.range > 0 && seen.result > 0, `${c.what}: ${JSON.stringify(seen)}`);
     console.log(`gzip decoder sweep, ${c.what}: edge ${hi} bytes free, ${JSON.stringify(seen)}`);
@@ -4394,6 +4429,35 @@ sweep("memory-11")("a migrate stream's later calls across the point where memory
 // baseline's bounds), and every crossing past a room is probed: none may
 // trap when memory ends there. Each case reported an overrun with its P12
 // fix reverted (the PR records it).
+// A stream's header block, one line longer than a piece the gzip decoder
+// gives, grows past any room: fallibly in every kind of stream (SeqCol's
+// stripper grew it infallibly, a trap found with a larger probe budget).
+test("a long header line in every chunked read under the room oracle", { skip: skip || !ORACLE }, () => {
+  const text = `;~a: ${Array.from({ length: 1500 }, (_, i) => createHash("sha256").update(String(i)).digest("base64")).join("")}\n>s\nACGT\n`;
+  const input = new Uint8Array(gzipSync(text));
+  const kinds = {
+    verify: (e) => e.stream({ container: "fasta" }),
+    strip: (e) => e.stripStream({ container: "fasta" }),
+    seqcol: (e) => e.seqcolStream(),
+    "vital stats": (e) => e.vitalStatsStream(),
+  };
+  for (const [what, open] of Object.entries(kinds)) {
+    const { traps } = probedOnTheOracle(`a long header line, ${what} in chunks`, (core) => {
+      const engine = core.engine();
+      return () => {
+        const s = open(engine);
+        try {
+          s.feed(input);
+          s.finish();
+        } finally {
+          s.free();
+        }
+      };
+    });
+    assert.deepEqual(traps, [], `${what}: crossings that trap when memory ends there`);
+  }
+});
+
 test("the P12 review cases under the room oracle (spec 021 T010)", { skip: skip || !ORACLE }, () => {
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const MiB = 2 ** 20;
@@ -4605,22 +4669,31 @@ test("engine options: a key given twice and a text over the limits are refused (
   assert.equal(core.poisoned, false);
 });
 
-// The oracle itself: what a call allocates before its first reservation of
-// room is measured against no room at all (specs/021 R-01). A chunked SeqCol
-// is fed with none reserved (until PR-11), so its overrun grows with the
-// records of a chunk.
-test("what a call allocates before its first reservation is an overrun (spec 021 R-01)", { skip: skip || !ORACLE }, () => {
-  const overrun = (n) => {
-    const file = new TextEncoder().encode(Array.from({ length: n }, (_, i) => `>s${i}\nACGT\n`).join(""));
-    const { found } = probedOnTheOracle(`a SeqCol fed ${n} records`, (core) => {
-      const { handle } = core.raw("fh_seqcol_stream_new", core.engine().handle);
-      return () => core.raw("fh_seqcol_stream_feed", handle, file);
-    });
-    return found.find((v) => v.export === "fh_seqcol_stream_feed" && v.what === "no room reserved yet")?.excess ?? 0;
+// The oracle itself sees an infallible block outside its room, and the probe
+// traps there: with an empty baseline no other test would notice that it had
+// stopped looking (specs/021 R-01).
+test("the room oracle reports an overrun and its probe traps there (spec 021 R-01)", { skip: skip || !ORACLE }, () => {
+  const run = (n, k) => {
+    const core = oracleCore();
+    setProbe(core, k);
+    let error;
+    try {
+      core.raw("fh_test_room_overrun", n);
+    } catch (x) {
+      error = x;
+    }
+    return { core, error };
   };
-  const small = overrun(100);
-  const large = overrun(5000);
-  assert.ok(small > 1000 && large > 2 * small, `excess ${small} for 100 records, ${large} for 5,000`);
+  // Within the room every call begins with: nothing.
+  assert.deepEqual(violations(run(1000, -1).core), []);
+  const { core, error } = run(100_000, -1);
+  assert.equal(error, undefined);
+  const [v, ...more] = violations(core);
+  assert.deepEqual([v.export, v.what, more.length], ["fh_test_room_overrun", "begin the call", 0]);
+  assert.ok(v.excess > 90_000 && v.excess < 100_100, JSON.stringify(v));
+  const probe = run(100_000, 0);
+  assert.equal(probe.core.poisoned, true);
+  assert.deepEqual(refusedIn(probe.error.message), { export: "fh_test_room_overrun", what: "begin the call" });
 });
 
 // Spec 021 T039 (PR-10): the header report was built with no room reserved
@@ -4735,15 +4808,14 @@ test("engine options under the room oracle (spec 021 F3)", { skip: skip || !ORAC
   }
 });
 
-// The emergency block (64 KiB, for small blocks at full memory) is spent by
-// the call that needs it and, with memory still full, not taken back. The
-// next call then has nothing to fall back on (Tools#320): one that allocates
-// a small block infallibly outside a room traps. The parity probes cannot
-// show it for a single call, whose replay starts with the block held, so
-// every result-returning export is called here in that state. Each refuses
-// at once (T088); one that traps must be in the baseline's `spent_block` list,
-// which is empty.
-test("every export with the emergency block spent and memory full (spec 021 R-01)", { skip: skip || !ORACLE }, () => {
+// Every call begins with a room of a little over 4 KiB (spec 021 T042), so
+// with memory full it is refused at once, with a fixed failure that needs no
+// memory, and the emergency block (64 KiB, for small blocks at full memory)
+// is not spent. Before T088 an earlier call could spend it, and the next had
+// nothing to fall back on (Tools#320). A single call's probes cannot show
+// this state, so every result-returning export is called in it here. One that
+// traps must be in the baseline's `spent_block` list, which is empty.
+test("every export with memory full is refused before it begins (spec 021 R-01)", { skip: skip || !ORACLE }, () => {
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const text = (s) => new TextEncoder().encode(s);
   const FASTA = CONTAINER.FASTA;
@@ -4825,38 +4897,39 @@ test("every export with the emergency block spent and memory full (spec 021 R-01
     const engine = engineOf(core);
     const handle = make === null ? [] : [make(core, engine)];
     violations(core);
-    // Memory ends at the first block of an info call, which is served from
-    // the emergency block.
-    setProbe(core, 0);
-    assert.equal(core.raw("fh_engine_info", engine).rc, 0, name);
-    assert.ok(crossings(core).probed, name);
-    // The host's buffers fill the rest, but for this call's inputs.
+    // The host's buffers fill memory, but for this call's inputs.
     const inputs = args.filter((a) => a instanceof Uint8Array).reduce((n, a) => n + chunk(a.length), 0);
     const filled = leaveOnly(core, inputs > 0 ? inputs - 4 : 0);
     let error;
     try {
       const r = core.raw(name, ...flat(handle));
       assert.ok(r.rc === 0 || r.rc === 4, `${name}: ${r.rc} ${r.json}`);
-      // It works in this state on main: a guard (T088) must not refuse it.
-      if (name === "fh_seqcol_stream_finish") assert.equal(r.rc, 0, r.json);
-      else {
-        // The guard refused it before it touched anything: with memory free
-        // again the same call on the same handle gives its result.
-        assert.equal(r.rc, 4, `${name}: ${r.json}`);
-        assert.match(JSON.parse(r.json).message, /^memory ran out before the call began/, name);
-        setProbe(core, -1);
-        for (const [p, size] of filled) core.rawVoid("fh_free", p, size);
-        const again = core.raw(name, ...flat(handle));
-        assert.deepEqual([again.rc, again.handle === 0], [0, ok.handle === 0], `${name}: ${again.json}`);
-      }
+      // Refused before it touched anything: with memory free again the same
+      // call on the same handle gives its result.
+      assert.equal(r.rc, 4, `${name}: ${r.json}`);
+      assert.match(JSON.parse(r.json).message, /^memory ran out before the call began/, name);
+      // The emergency block (64 KiB) is still held.
+      assert.equal(core.rawNumber("fh_alloc", 32768), 0, name);
+      for (const [p, size] of filled) core.rawVoid("fh_free", p, size);
+      const again = core.raw(name, ...flat(handle));
+      assert.deepEqual([again.rc, again.handle === 0], [0, ok.handle === 0], `${name}: ${again.json}`);
     } catch (x) {
       if (!(x instanceof FhError)) throw x;
       assert.equal(x.code, 9, `${name} was not entered: ${x.message}`);
       error = x.message;
-      assert.equal(refusedIn(error)?.export, name, `${name} trapped for another reason: ${error}`);
       assert.match(error, /memory allocation of \d+ bytes failed/, name);
     }
     if (error !== undefined) trapped.push({ export: name, error });
   }
   checkSpentBlock(trapped);
+});
+
+test("a genome name's container with memory full: nothing is allocated (spec 021 PR-11)", { skip: skip || !ORACLE }, () => {
+  for (const length of [100, 5000, 100_000]) {
+    const core = oracleCore();
+    const names = [`x.${"A".repeat(length)}`, `${"x".repeat(length)}.FNA.Gz`];
+    const free = Math.max(...names.map((n) => n.length));
+    leaveOnly(core, free);
+    assert.deepEqual(names.map((n) => core.containerForName(n)), [CONTAINER.UNSUPPORTED, CONTAINER.FASTA]);
+  }
 });

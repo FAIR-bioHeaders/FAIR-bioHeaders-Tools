@@ -26,7 +26,8 @@ import java.util.Objects;
  * 1 did: when it does not, {@link #finish} throws {@link FhException} code 3 (the output already
  * handed out is wrong: discard it), and one that frames differently ends {@code rejected}. Calls
  * out of order ({@code write} before {@code endHash}, {@code hash} after it) throw code 5 (state).
- * A call failure (code 4 when the module's memory runs out) finishes the stream: later calls throw
+ * A call failure (code 4 when the module's memory runs out) finishes the stream (but not a call
+ * refused before it began: README, Limits): later calls throw
  * code 5; after {@link #close} they throw code 2 (invalid handle), and closing twice is harmless.
  * A chunk that cannot be copied into the module (code 4, from the host) leaves the stream as it
  * was. The instance stays usable in every case.

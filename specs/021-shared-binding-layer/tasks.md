@@ -133,10 +133,10 @@ lines in its description.
 
 ## Phase 11: User Story 1 + 2 — PR-11 remaining Wasm documents (bug hunt)
 
-- [ ] T040 [US1] Add walkers for the parent-link, FHGM, SeqCol and vital-stats documents in `crates/fair-bioheaders-tools/src/binding/document.rs`
-- [ ] T041 [US1] Replace `parentlinks_document`'s piece estimate, `largest_piece`, `reference_tree`, `value_tree`, `TREE_NODE`, `lines_room`, `reserve_fhgm_room`, the SeqCol and vital-stats document sizing, and every remaining per-export room constant (`STRIP_STREAM_ROOM` and `reserve_strip_call`, lines 704-708; `ERROR_FIXED_ROOM`, line 1846; `JSON_FIXED`, line 2030; `DOCUMENT_FIXED`, line 2619) in `crates/fair-bioheaders-tools-wasm/src/api.rs`, each replaced by a `binding::room` plan (SC-005)
-- [ ] T042 [US1] Empty `crates/fair-bioheaders-tools-wasm/tests/data/room-oracle-baseline.json` (no entries at all, fallible ones included: each removed by fixing the allocation or by a room that covers the buffer; among them the real miss PR-02 found in `fh_vital_stats_stream_feed`, its error message allocated infallibly once an earlier call has spent the emergency block) and assert in the Node harness that it is empty from now on (SC-002, SC-005)
-- [ ] T043 [US6] Bug-hunt review; quickstart step 4 diff empty
+- [X] T040 [US1] Add walkers for the parent-link, FHGM, SeqCol and vital-stats documents in `crates/fair-bioheaders-tools/src/binding/computed.rs`
+- [X] T041 [US1] Replace `parentlinks_document`'s piece estimate, `largest_piece`, `reference_tree`, `value_tree`, `TREE_NODE`, `lines_room`, `reserve_fhgm_room`, the SeqCol and vital-stats document sizing, and every remaining per-export room constant (`STRIP_STREAM_ROOM` and `reserve_strip_call`, lines 704-708; `ERROR_FIXED_ROOM`, line 1846; `JSON_FIXED`, line 2030; `DOCUMENT_FIXED`, line 2619) in `crates/fair-bioheaders-tools-wasm/src/api.rs`, each replaced by a `binding::room` plan (SC-005)
+- [X] T042 [US1] Empty `crates/fair-bioheaders-tools-wasm/tests/data/room-oracle-baseline.json` (no entries at all, fallible ones included: each removed by fixing the allocation or by a room that covers the buffer; among them the real miss PR-02 found in `fh_vital_stats_stream_feed`, its error message allocated infallibly once an earlier call has spent the emergency block) and assert in the Node harness that it is empty from now on (SC-002, SC-005)
+- [X] T043 [US6] Bug-hunt review; quickstart step 4 diff empty
 
 **Checkpoint**: US1 is complete: no Wasm estimator remains; the oracle gates with an empty baseline.
 

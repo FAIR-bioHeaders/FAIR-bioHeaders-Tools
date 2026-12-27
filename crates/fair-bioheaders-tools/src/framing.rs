@@ -13,6 +13,7 @@
 //! emitted at the first record. Later FHR lines are rejected.
 
 use crate::diagnostics::Code;
+use crate::room_mark::TryGrow;
 
 const BOM: &[u8] = b"\xef\xbb\xbf";
 const GFF3_FASTA: &[u8] = b"##FASTA";
@@ -195,20 +196,20 @@ pub struct Framer {
 }
 
 /// Grow `buffer` by `extra` bytes (amortized, or exactly), fallibly when
-/// `fallible`: `Err` when memory ran out.
+/// `fallible`: `Err` when memory ran out, or when the growth left too little
+/// for an error's message (`strip::small_room_beside`: `buffer` is then empty).
 fn grow(buffer: &mut Vec<u8>, extra: usize, exact: bool, fallible: bool) -> Result<(), ()> {
+    let had = buffer.capacity();
     match (fallible, exact) {
-        (true, true) => buffer.try_reserve_exact(extra).map_err(|_| ()),
-        (true, false) => buffer.try_reserve(extra).map_err(|_| ()),
-        (false, true) => {
-            buffer.reserve_exact(extra);
-            Ok(())
-        }
-        (false, false) => {
-            buffer.reserve(extra);
-            Ok(())
-        }
+        (true, true) => buffer.try_grow_exact(extra).map_err(|_| ())?,
+        (true, false) => buffer.try_grow(extra).map_err(|_| ())?,
+        (false, true) => buffer.reserve_exact(extra),
+        (false, false) => buffer.reserve(extra),
     }
+    if fallible && buffer.capacity() != had && !crate::strip::small_room_beside(buffer) {
+        return Err(());
+    }
+    Ok(())
 }
 
 impl Framer {
@@ -307,6 +308,10 @@ impl Framer {
         chunk: Option<&[u8]>,
         out: &mut dyn FnMut(Part<'_>),
     ) -> Result<(), FramingError> {
+        if self.out_of_memory {
+            // A buffer that could not grow was given back.
+            return Err(self.ran_out());
+        }
         if let Some(c) = chunk {
             self.total += c.len() as u64;
         }

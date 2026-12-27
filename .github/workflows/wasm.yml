@@ -124,6 +124,9 @@ jobs:
           FH_REQUIRE_CORPUS: '1'
           FH_WASM_CASES: ${{ github.workspace }}/target/wasm-parity/cases.jsonl
         run: cargo test --release --locked -- --nocapture
+      - name: The room oracle's own rules (specs/021 R-01)
+        working-directory: ${{ env.CRATE }}
+        run: cargo test --locked --features room-oracle --lib oracle::
       - name: Build the module (and a fault-injection build for the trap tests, and a room-oracle build, specs/021 R-01)
         working-directory: ${{ env.CRATE }}
         # No absolute paths in the module: the checkout and the cargo home
@@ -164,7 +167,7 @@ jobs:
           # release module, and its own build has them (so the lanes below test something).
           if grep -q '(export "fh_test_room_' "$RUNNER_TEMP/module.wat"; then echo "room-oracle export fh_test_room_* in the release module"; exit 1; fi
           wasm-tools print target/wasm-out/fhcore_wasm-oracle.wasm > "$RUNNER_TEMP/oracle.wat"
-          for name in fh_test_room_violations fh_test_room_report fh_test_room_probe fh_test_room_crossings; do
+          for name in fh_test_room_violations fh_test_room_report fh_test_room_probe fh_test_room_crossings fh_test_room_overrun; do
             grep -q "(export \"$name\"" "$RUNNER_TEMP/oracle.wat" || { echo "the room-oracle build has no $name export"; exit 1; }
           done
           leaks=$(grep -acE "$GITHUB_WORKSPACE|${CARGO_HOME:-$HOME/.cargo}|/home/runner" "$w" || true)

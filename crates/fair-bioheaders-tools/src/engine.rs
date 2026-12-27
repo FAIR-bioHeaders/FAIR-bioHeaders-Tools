@@ -15,6 +15,7 @@ use crate::report::{
 };
 use crate::schema::{self, Schemas};
 use crate::selection::{Bundle, Choice, Profile, Selector};
+use crate::strip::grow_beside;
 use crate::value::Value;
 use crate::yaml::{self, YamlLimits};
 use std::io::Read;
@@ -1347,7 +1348,7 @@ impl Verifier {
                 return self.transport_push(Some(c));
             }
             if let Some(c) = chunk {
-                if self.bounded && buffer.try_reserve(c.len()).is_err() {
+                if self.bounded && !grow_beside(buffer, c.len()) {
                     self.out_of_memory = true;
                     return Ok(());
                 }
@@ -1461,7 +1462,7 @@ impl Verifier {
                 return self.body_push(Some(c));
             } else {
                 if let Some(c) = chunk {
-                    if self.bounded && buffer.try_reserve(c.len()).is_err() {
+                    if self.bounded && !grow_beside(buffer, c.len()) {
                         self.out_of_memory = true;
                         return Ok(());
                     }
@@ -1521,7 +1522,7 @@ impl Verifier {
             }
             Body::Metadata { buffer, .. } => {
                 if let Some(c) = chunk {
-                    if self.bounded && buffer.try_reserve(c.len()).is_err() {
+                    if self.bounded && !grow_beside(buffer, c.len()) {
                         self.out_of_memory = true;
                         return Ok(());
                     }

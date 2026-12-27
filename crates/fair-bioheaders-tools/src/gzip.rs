@@ -9,6 +9,7 @@
 //! outcomes of the Python reference (`_GzipStream`, `bioheaders/cli.py`).
 
 use crate::diagnostics::Code;
+use crate::room_mark::TryGrow;
 use flate2::{Decompress, FlushDecompress, Status};
 
 /// The gzip magic bytes.
@@ -174,7 +175,7 @@ impl Decoder {
         if crate::combine::room::RESERVED {
             let mut block = Vec::<InflaterUnit>::new();
             block
-                .try_reserve_exact(INFLATER_BYTES / INFLATER_ALIGN)
+                .try_grow_exact(INFLATER_BYTES / INFLATER_ALIGN)
                 .map_err(|_| DecoderMemory {
                     what: "the inflater's state and window",
                     bytes: INFLATER_BYTES,
@@ -185,12 +186,18 @@ impl Decoder {
         let inflate = Decompress::new(false);
         let mut output = Vec::new();
         output
-            .try_reserve_exact(OUTPUT_BYTES)
+            .try_grow_exact(OUTPUT_BYTES)
             .map_err(|_| DecoderMemory {
                 what: "its output buffer",
                 bytes: OUTPUT_BYTES,
             })?;
         output.resize(OUTPUT_BYTES, 0);
+        if !crate::strip::small_room() {
+            return Err(DecoderMemory {
+                what: "room beside its output buffer",
+                bytes: crate::strip::SMALL_ROOM,
+            });
+        }
         Ok(Decoder {
             state,
             inflate,

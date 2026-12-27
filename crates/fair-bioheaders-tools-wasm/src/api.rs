@@ -19,6 +19,9 @@ use fair_bioheaders_tools::CombineStream as EngineCombineStream;
 use fair_bioheaders_tools::ConvertStream as EngineConvertStream;
 use fair_bioheaders_tools::VitalStatsStream as EngineVitalStatsStream;
 use fair_bioheaders_tools::binding as layer;
+use fair_bioheaders_tools::binding::computed::{
+    FhgmDocument, ParentLinksDocument, SeqColDocument, VitalStatsDocument,
+};
 use fair_bioheaders_tools::binding::document::{
     ErrorDocument, KeyStyle, MigrationDocument, Sink, Walk, tree, write_in_room,
 };
@@ -27,16 +30,16 @@ use fair_bioheaders_tools::binding::results::{
     WrittenDocument,
 };
 use fair_bioheaders_tools::binding::room::RoomPlan;
-use fair_bioheaders_tools::fhgm::{Pointer, RuleEvidence, SnapshotEvidence};
 use fair_bioheaders_tools::header_report::container_for_name as name_container;
 use fair_bioheaders_tools::migrate::MigrateStream as EngineMigrateStream;
 use fair_bioheaders_tools::migrate::{MigrateError, MigratePhase, MigrateStatus, Migration};
+use fair_bioheaders_tools::report::Provenance;
+use fair_bioheaders_tools::room_mark::TryGrow;
 use fair_bioheaders_tools::{
-    Claim, ClaimVerdict, CombineError, Combined, Container, Converted, Diagnostic, Engine,
-    EngineError, GenomeInput, HeaderReportTryError, NotCheckedReason, Operation, ParentDisposition,
-    ParentInput, ParentLinkError, ParentLinkOptions, ParentLinkReport, ParentRow, Progress,
-    ReferenceParent, Report, SeqCol, SeqColDigester, SeqColError, SeqColLevel1, StripBytesError,
-    StripError, StripSummary, Stripper, Value, Verifier, VerifyError, VitalStats, VitalStatsError,
+    Capabilities, CombineError, Combined, Container, Converted, Diagnostic, Engine, EngineError,
+    GenomeInput, HeaderReportTryError, Operation, ParentInput, ParentLinkError, ParentLinkOptions,
+    Progress, Report, SeqCol, SeqColDigester, SeqColError, StripBytesError, StripError,
+    StripSummary, Stripper, Value, Verifier, VerifyError, VitalStats, VitalStatsError,
 };
 use fair_bioheaders_tools::{FhgmContract, FhgmError, FhgmOptions, FhgmReport, FhgmTryError};
 use serde_json::{Value as Json, json};
@@ -126,7 +129,7 @@ impl Failure {
 
     fn json_with(&self, document: Option<&str>) -> Option<String> {
         let mut out = Vec::new();
-        out.try_reserve_exact(self.json_bytes(document)?).ok()?;
+        out.try_grow_exact(self.json_bytes(document)?).ok()?;
         layer::document::each_piece(&FailureHead(self), |piece| out.extend_from_slice(piece));
         if let Some(document) = document {
             out.pop();
@@ -289,21 +292,58 @@ fn plain(failure: layer::failure::Failure) -> Failure {
 
 /// Engine identity: versions, capabilities and provenance (with the limits
 /// applied).
-pub fn info(engine: &Engine) -> String {
-    let caps = engine.capabilities();
-    json!({
-        "engine_version": Engine::version(),
-        "abi_version": format!("{}.{}", fair_bioheaders_tools::ABI_VERSION.0, fair_bioheaders_tools::ABI_VERSION.1),
-        "wasm_interface": format!("{}.{}", WASM_INTERFACE.0, WASM_INTERFACE.1),
-        "capabilities": {
-            "profiles": caps.profiles,
-            "containers": caps.containers,
-            "draft_lanes": caps.draft_lanes,
-            "rules": caps.rules,
-        },
-        "provenance": tree(&ProvenanceDocument(engine.provenance())),
-    })
-    .to_string()
+pub fn info(engine: &Engine) -> Result<String, Failure> {
+    // The capabilities' lists, built from the engine's.
+    room(&RoomPlan::capabilities("list the capabilities")).map_err(plain)?;
+    let info = InfoDocument {
+        capabilities: &engine.capabilities(),
+        provenance: engine.provenance(),
+    };
+    document(&info, "write the engine's identity")
+}
+
+struct InfoDocument<'a> {
+    capabilities: &'a Capabilities,
+    provenance: &'a Provenance,
+}
+
+impl Walk for InfoDocument<'_> {
+    fn walk<S: Sink>(&self, sink: &mut S) -> Result<(), S::Error> {
+        let Capabilities {
+            profiles,
+            containers,
+            draft_lanes,
+            rules,
+        } = self.capabilities;
+        let (abi, abi_minor) = fair_bioheaders_tools::ABI_VERSION;
+        let (wasm, wasm_minor) = WASM_INTERFACE;
+        sink.begin_object()?;
+        sink.key("engine_version")?;
+        sink.string(Engine::version())?;
+        sink.key("abi_version")?;
+        sink.string_of(&format_args!("{abi}.{abi_minor}"))?;
+        sink.key("wasm_interface")?;
+        sink.string_of(&format_args!("{wasm}.{wasm_minor}"))?;
+        sink.key("capabilities")?;
+        sink.begin_object()?;
+        for (key, names) in [
+            ("profiles", profiles),
+            ("containers", containers),
+            ("draft_lanes", draft_lanes),
+            ("rules", rules),
+        ] {
+            sink.key(key)?;
+            sink.begin_array()?;
+            for name in names {
+                sink.string(name)?;
+            }
+            sink.end_array()?;
+        }
+        sink.end_object()?;
+        sink.key("provenance")?;
+        ProvenanceDocument(self.provenance).walk(sink)?;
+        sink.end_object()
+    }
 }
 
 /// A diagnostic, with the C ABI's fields (`FH_DIAG_*`).
@@ -343,11 +383,6 @@ fn verify_failure(error: VerifyError) -> Failure {
         VerifyError::Engine(e) => e.into(),
         VerifyError::OutOfMemory(m) => Failure::new(rc::RANGE, m),
     }
-}
-
-/// A report as a tree, for the parent-link document's pieces (until PR-11).
-fn report_json(r: &Report) -> Json {
-    tree(&ReportDocument(r))
 }
 
 /// `fh_verify_bytes`: validate (`FH_OP_VALIDATE`) or verify
@@ -531,22 +566,13 @@ pub fn strip_stream_new(engine: &Engine, c: i32) -> Result<StripStream, Failure>
     })
 }
 
-/// Working room a strip stream call reserves and releases (Wasm only, after
-/// its payload buffer is sized): for what the call allocates infallibly
-/// (the gzip decoder, about 110 KiB, made at the first push of a gzip
-/// input; the framer's few bytes; a diagnostic; the result).
-const STRIP_STREAM_ROOM: usize = 256 << 10;
-
 /// A strip stream call's memory (review of #318, P2-2): the payload buffer
 /// sized fallibly before the call, then the working room beside it.
-fn reserve_strip_call(stripper: &mut Stripper, chunk: &[u8]) -> Result<(), Failure> {
+fn strip_call_room(stripper: &mut Stripper, chunk: &[u8]) -> Result<(), Failure> {
     if !cfg!(target_arch = "wasm32") {
         return Ok(());
     }
-    let mut room = Vec::<u8>::new();
-    if !stripper.reserve_feed(chunk)
-        || crate::oracle::try_room(&mut room, STRIP_STREAM_ROOM, "strip in chunks").is_err()
-    {
+    if !stripper.reserve_feed(chunk) || room(&RoomPlan::chunk("strip in chunks")).is_err() {
         return Err(strip_stream_out_of_memory());
     }
     Ok(())
@@ -575,7 +601,7 @@ pub fn strip_stream_feed(
     let Some(stripper) = stream.stripper.as_mut() else {
         return Ok((consumed_json("rejected", 0)?, Vec::new()));
     };
-    reserve_strip_call(stripper, chunk)?;
+    strip_call_room(stripper, chunk)?;
     let mut out = Vec::new();
     match stripper.feed(chunk, &mut out) {
         Ok(n) => Ok((consumed_json("need-more", n)?, out)),
@@ -584,8 +610,9 @@ pub fn strip_stream_feed(
             diagnostic,
             written_bytes,
         }) => {
+            let rejected = rejected_json(&diagnostic, written_bytes)?;
             stream.stripper = None;
-            stream.rejected = Some(rejected_json(&diagnostic, written_bytes)?);
+            stream.rejected = Some(rejected);
             Ok((consumed_json("rejected", 0)?, out))
         }
         Err(StripError::Engine(e)) => Err(e.into()),
@@ -603,7 +630,7 @@ pub fn strip_stream_finish(stream: StripStream) -> Result<(String, Vec<u8>), Fai
             Vec::new(),
         ));
     };
-    reserve_strip_call(&mut stripper, &[])?;
+    strip_call_room(&mut stripper, &[])?;
     let mut out = Vec::new();
     match stripper.end(&mut out) {
         Ok(summary) => Ok((stripped_json(&summary)?, out)),
@@ -616,53 +643,25 @@ pub fn strip_stream_finish(stream: StripStream) -> Result<(String, Vec<u8>), Fai
     }
 }
 
-/// The SeqCol document (the PyO3 `seqcol_bytes` dict): `status`
-/// (`computed`, `rejected` with the framing `diagnostic`, or `not-utf8`
-/// with the reference's `message`), the level-0 `digest`, the `level1`
-/// digests, the level-2 arrays `names`, `lengths` and `sequences`, and the
-/// reading's `warnings`. A call failure is a [`Failure`].
+/// The SeqCol document ([`SeqColDocument`]); a call failure is a
+/// [`Failure`]. It is written straight from the collection, so the peak is
+/// the collection plus the document (the engine's `seqcol_memory_bytes`
+/// limit counts both: `seqcol::RECORD_BYTES`, each name twice).
 fn seqcol_json(result: Result<SeqCol, SeqColError>) -> Result<String, Failure> {
-    let collection = match result {
-        Ok(c) => c,
-        Err(error) => {
-            let mut out = json!({
-                "status": "computed",
-                "digest": null,
-                "level1": null,
-                "names": [],
-                "lengths": [],
-                "sequences": [],
-                "warnings": [],
-                "message": null,
-                "diagnostic": null,
-            });
-            match error {
-                // A limit stop is reported as the seqcol_memory_bytes limit's
-                // rejection (`LIMIT.seqcol-memory-bytes`, interface 0.5), as in the
-                // PyO3 and C bindings.
-                SeqColError::Framing(d) | SeqColError::Limit(d) => {
-                    out["status"] = json!("rejected");
-                    out["diagnostic"] = diagnostic(&d);
-                }
-                SeqColError::Data(m) => {
-                    out["status"] = json!("not-utf8");
-                    out["message"] = json!(m);
-                }
-                // Running out of memory is the host's condition, not the
-                // file's: a call failure, as for a document that does not fit.
-                SeqColError::OutOfMemory(m) => return Err(Failure::new(rc::RANGE, m)),
-                SeqColError::Engine(e) => return Err(e.into()),
-            }
-            return Ok(out.to_string());
-        }
+    let result = match result {
+        // Running out of memory is the host's condition, not the file's: a
+        // call failure, as for a document that does not fit.
+        Err(SeqColError::OutOfMemory(m)) => return Err(Failure::new(rc::RANGE, m)),
+        Err(SeqColError::Engine(e)) => return Err(e.into()),
+        result => result,
     };
-    if !emergency_block_held() {
+    if let (Ok(collection), false) = (&result, emergency_block_held()) {
         // The collection's last growths spent the emergency block and
         // memory is too full to take it back (Tools#320): drop it and fail
         // before the document, whose failure would have nothing to be built
         // from.
         let records = collection.names.len();
-        drop(collection);
+        drop(result);
         emergency_block_held();
         return Err(Failure::new(
             rc::RANGE,
@@ -673,113 +672,23 @@ fn seqcol_json(result: Result<SeqCol, SeqColError>) -> Result<String, Failure> {
             ),
         ));
     }
-    computed_json(collection)
-}
-
-/// The `computed` document, written straight from the collection (the bytes
-/// `json!` would give, keys in the same order) with no JSON tree: a first
-/// pass counts its bytes, the second writes them into one allocation of
-/// exactly that size, so the peak is the collection plus the document. The
-/// engine's `seqcol_memory_bytes` limit counts both (`seqcol::RECORD_BYTES`, each
-/// name twice). When the module's memory
-/// cannot hold the document (the whole input held beside a collection near
-/// the limit), the call fails with `FH_E_RANGE` instead of aborting.
-fn computed_json(collection: SeqCol) -> Result<String, Failure> {
-    let level1 = collection.level1();
-    let digest = level1.digest();
-    let mut count = Count(0);
-    write_computed(&mut count, &collection, &level1, &digest).expect("counting cannot fail");
-    let mut out = document_buffer(count.0, isize::MAX as u64)?;
-    write_computed(&mut out, &collection, &level1, &digest).expect("a Vec takes the bytes");
-    debug_assert_eq!(
-        out.len() as u64,
-        count.0,
-        "the document's size was counted exactly"
-    );
-    drop(collection);
-    Ok(String::from_utf8(out).expect("JSON is UTF-8"))
-}
-
-/// An empty buffer with room for a document of `len` bytes, or
-/// `FH_E_RANGE`: when `len` is over `max` (the largest allocation, `isize::MAX`:
-/// 2^31 - 1 on wasm32, where a raised `seqcol_memory_bytes` can give a larger
-/// document) or the memory cannot hold it. Never a panic.
-fn document_buffer(len: u64, max: u64) -> Result<Vec<u8>, Failure> {
-    let mut out = Vec::new();
-    let fits = len <= max
-        && usize::try_from(len)
-            .ok()
-            .is_some_and(|n| out.try_reserve_exact(n).is_ok());
-    if !fits {
-        return Err(Failure::new(
-            rc::RANGE,
-            format!(
-                "the SeqCol document of {len} bytes does not fit in the module's memory: use \
-                 a host with more memory, or read the input in chunks if it was passed whole"
-            ),
-        ));
-    }
-    Ok(out)
-}
-
-/// A writer that only counts, in 64 bits (saturating), so a document larger
-/// than wasm32's address space is counted, not wrapped.
-struct Count(u64);
-
-impl std::io::Write for Count {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self.0.saturating_add(bytes.len() as u64);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn write_computed(
-    out: &mut impl std::io::Write,
-    c: &SeqCol,
-    level1: &SeqColLevel1,
-    digest: &str,
-) -> std::io::Result<()> {
-    fn strings(out: &mut impl std::io::Write, items: &[String]) -> std::io::Result<()> {
-        out.write_all(b"[")?;
-        for (i, item) in items.iter().enumerate() {
-            if i > 0 {
-                out.write_all(b",")?;
-            }
-            serde_json::to_writer(&mut *out, item)?;
+    // The digests; the collection may have used the room before.
+    room(&RoomPlan::call("digest the sequence collection")).map_err(plain)?;
+    let doc = SeqColDocument::new(&result).expect("a call failure was returned above");
+    document(&doc, "write the SeqCol document").map_err(|mut f| {
+        if f.code == rc::RANGE {
+            f.message += ", or read the input in chunks if it was passed whole";
         }
-        out.write_all(b"]")
-    }
-    out.write_all(b"{\"status\":\"computed\",\"digest\":")?;
-    serde_json::to_writer(&mut *out, digest)?;
-    out.write_all(b",\"level1\":{\"names\":")?;
-    serde_json::to_writer(&mut *out, &level1.names)?;
-    out.write_all(b",\"lengths\":")?;
-    serde_json::to_writer(&mut *out, &level1.lengths)?;
-    out.write_all(b",\"sequences\":")?;
-    serde_json::to_writer(&mut *out, &level1.sequences)?;
-    out.write_all(b"},\"names\":")?;
-    strings(out, &c.names)?;
-    out.write_all(b",\"lengths\":[")?;
-    for (i, length) in c.lengths.iter().enumerate() {
-        if i > 0 {
-            out.write_all(b",")?;
-        }
-        write!(out, "{length}")?;
-    }
-    out.write_all(b"],\"sequences\":")?;
-    strings(out, &c.sequences)?;
-    out.write_all(b",\"warnings\":")?;
-    strings(out, &c.warnings)?;
-    out.write_all(b",\"message\":null,\"diagnostic\":null}")
+        f
+    })
 }
 
 /// `fh_engine_seqcol_bytes`: the GA4GH sequence collection of a FASTA held
 /// whole (its FHR header skipped, gzip/BGZF decoded).
 pub fn seqcol_bytes(engine: &Engine, data: &[u8]) -> Result<String, Failure> {
+    // The collection grows fallibly, but its first small blocks and the gzip
+    // decoder do not (review of #315).
+    room(&RoomPlan::chunk("start")).map_err(plain)?;
     seqcol_json(engine.seqcol_bytes(data))
 }
 
@@ -860,7 +769,7 @@ pub fn seqcol_stream_new(engine: &Engine) -> Result<SeqColStream, Failure> {
     let reserve = || {
         let mut buffer = Vec::new();
         buffer
-            .try_reserve_exact(Stripper::DEFAULT_OUTPUT_BUDGET + Stripper::MAX_STEP_OUTPUT)
+            .try_grow_exact(Stripper::DEFAULT_OUTPUT_BUDGET + Stripper::MAX_STEP_OUTPUT)
             .map(|()| buffer)
             .map_err(|_| {
                 Failure::new(
@@ -870,8 +779,11 @@ pub fn seqcol_stream_new(engine: &Engine) -> Result<SeqColStream, Failure> {
             })
     };
     let buffer = reserve()?;
-    let mut stripper = stripper;
+    // Its header block grows fallibly too, as in every other stream.
+    let mut stripper = stripper.fallible();
     let mut primed = reserve()?;
+    // The strip stage's and the digester's own small blocks.
+    room(&RoomPlan::chunk("read the sequences in chunks")).map_err(plain)?;
     // An empty feed hands `primed` to the strip stage.
     stripper.feed(&[], &mut primed).map_err(|e| match e {
         StripError::Engine(e) => Failure::from(e),
@@ -896,7 +808,6 @@ pub fn seqcol_stream_new(engine: &Engine) -> Result<SeqColStream, Failure> {
 /// the chunk's compression ratio, but the call's time does. After a rejection later feeds consume
 /// nothing and answer `"rejected"` again; `finish` returns the document.
 pub fn seqcol_stream_feed(stream: &mut SeqColStream, chunk: &[u8]) -> Result<String, Failure> {
-    let progress = |p: &str| json!({ "progress": p }).to_string();
     let mut rest = chunk;
     let mut out = std::mem::take(&mut stream.buffer);
     while stream.rejected.is_none() && !rest.is_empty() {
@@ -930,11 +841,11 @@ pub fn seqcol_stream_feed(stream: &mut SeqColStream, chunk: &[u8]) -> Result<Str
     }
     out.clear();
     stream.buffer = out;
-    Ok(progress(if stream.rejected.is_some() {
+    progress_json(if stream.rejected.is_some() {
         "rejected"
     } else {
         "need-more"
-    }))
+    })
 }
 
 /// A chunked SeqCol's strip stage ran out of memory, its `error`: the gzip
@@ -1007,75 +918,15 @@ pub fn vital_stats_bytes(engine: &Engine, data: &[u8]) -> Result<String, Failure
 fn vital_stats_json(
     result: Result<(VitalStats, Vec<String>), VitalStatsError>,
 ) -> Result<String, Failure> {
-    let mut out = json!({
-        "status": "computed",
-        "total_base_pairs": null,
-        "number_contigs": null,
-        "number_scaffolds": null,
-        "contig_nx": null,
-        "scaffold_nx": null,
-        "gc_hundredths": null,
-        "warnings": [],
-        "message": null,
-        "diagnostic": null,
-    });
-    match result {
-        Ok((v, warnings)) => {
-            let VitalStats {
-                total_base_pairs,
-                number_contigs,
-                number_scaffolds,
-                contig_nx,
-                scaffold_nx,
-                gc_hundredths,
-            } = v;
-            out["total_base_pairs"] = json!(total_base_pairs);
-            out["number_contigs"] = json!(number_contigs);
-            out["number_scaffolds"] = json!(number_scaffolds);
-            out["contig_nx"] = json!(contig_nx);
-            out["scaffold_nx"] = json!(scaffold_nx);
-            out["gc_hundredths"] = json!(gc_hundredths);
-            out["warnings"] = json!(warnings);
-        }
-        Err(VitalStatsError::Framing(d)) => {
-            out["status"] = json!("rejected");
-            out["diagnostic"] = diagnostic(&d);
-        }
-        Err(VitalStatsError::Data(m)) => {
-            out["status"] = json!("no-stats");
-            out["message"] = json!(m);
-        }
+    let result = match result {
         // Running out of memory is the host's condition, not the file's: a
         // call failure, as for SeqCol.
         Err(VitalStatsError::OutOfMemory(m)) => return Err(Failure::new(rc::RANGE, m)),
         Err(VitalStatsError::Engine(e)) => return Err(e.into()),
-    }
-    exact_document(&out)
-}
-
-/// `value`'s compact JSON (the bytes `value.to_string()` gives), counted
-/// first and written into one buffer of exactly that size, reserved
-/// fallibly: `FH_E_RANGE` when it does not fit, never an abort.
-fn exact_document(value: &Json) -> Result<String, Failure> {
-    let mut count = Count(0);
-    serde_json::to_writer(&mut count, value).expect("counting cannot fail");
-    let mut out = Vec::new();
-    let fits = usize::try_from(count.0)
-        .ok()
-        .is_some_and(|n| out.try_reserve_exact(n).is_ok());
-    if !fits {
-        return Err(Failure::new(
-            rc::RANGE,
-            format!(
-                "the result document of {} bytes does not fit in the module's memory; use a \
-                 host with more memory",
-                count.0
-            ),
-        ));
-    }
-    serde_json::to_writer(&mut out, value).expect("a Vec takes the bytes");
-    debug_assert_eq!(out.len() as u64, count.0, "counted exactly");
-    Ok(String::from_utf8(out).expect("JSON is UTF-8"))
+        result => result,
+    };
+    let doc = VitalStatsDocument::new(&result).expect("a call failure was returned above");
+    document(&doc, "write the vitalStats document")
 }
 
 /// A chunked vitalStats (`fh_vital_stats_stream_*`, interface 0.8): the
@@ -1116,10 +967,9 @@ pub fn vital_stats_stream_feed(
     stream: &mut VitalStatsStream,
     chunk: &[u8],
 ) -> Result<String, Failure> {
-    let progress = |p: &str| json!({ "progress": p }).to_string();
     match stream.stream.update(chunk) {
-        Ok(()) => Ok(progress("need-more")),
-        Err(VitalStatsError::Framing(_) | VitalStatsError::Data(_)) => Ok(progress("complete")),
+        Ok(()) => progress_json("need-more"),
+        Err(VitalStatsError::Framing(_) | VitalStatsError::Data(_)) => progress_json("complete"),
         Err(VitalStatsError::OutOfMemory(m)) => Err(Failure::new(rc::RANGE, m)),
         Err(VitalStatsError::Engine(e)) => Err(e.into()),
     }
@@ -1320,10 +1170,11 @@ impl CombineStream {
     /// A failure of the engine stream: a rejection is kept (`Ok(None)`),
     /// anything else is a call failure.
     fn settle(&mut self, error: CombineError) -> Result<(), Failure> {
-        self.stream = None;
         match error {
             CombineError::Rejected(d) => {
-                self.rejected = Some(rejected_written(&d)?);
+                let rejected = rejected_written(&d)?;
+                self.stream = None;
+                self.rejected = Some(rejected);
                 Ok(())
             }
             CombineError::OutOfMemory(m) => Err(Failure::new(rc::RANGE, m)),
@@ -1567,10 +1418,14 @@ pub(crate) const EMERGENCY_SERVES: usize = 4 << 10;
 /// be had. Past what the emergency block serves: a smaller room would be had
 /// from that block at full memory, and the call's first large buffer would
 /// then take the rest of it, leaving nothing for the failure that follows.
+///
+/// No message is built when it cannot be had: at full memory even that would
+/// spend the emergency block, for a call that must leave everything as it was.
 pub fn begin_call() -> bool {
-    let mut plan = RoomPlan::call("begin the call");
-    plan.bytes = plan.bytes.max(EMERGENCY_SERVES + 1);
-    room(&plan).is_ok()
+    let plan = RoomPlan::call("begin the call");
+    let bytes = plan.bytes.max(EMERGENCY_SERVES + 1);
+    !cfg!(target_arch = "wasm32")
+        || crate::oracle::try_room(&mut Vec::new(), bytes, plan.what).is_ok()
 }
 
 /// Host misuse of a migrate stream's state: `FH_E_STATE`, plain text, no
@@ -1762,7 +1617,7 @@ pub fn migrate_stream_hash_end(stream: &mut MigrateStream) -> Result<String, Fai
             let bytes = head.len() + document.len() + 1;
             let plan = RoomPlan::text("hand the migrate document to the host", Some(bytes));
             let mut out = Vec::new();
-            if room(&plan).is_err() || out.try_reserve_exact(bytes).is_err() {
+            if room(&plan).is_err() || out.try_grow_exact(bytes).is_err() {
                 let error = MigrateError::out_of_memory(
                     "memory ran out handing the migrate document to the host",
                 );
@@ -1909,7 +1764,7 @@ impl<'a> Parents<'a> for [Parent<'a>] {
 /// (more parents than `parent_link_parents`, a label over
 /// `parent_link_label_bytes`), all before anything sized by the parents is
 /// allocated. Then `Engine::try_verify_parent_links_with` reads the inputs, and
-/// the document is written ([`parentlinks_document`]). Memory that runs out
+/// the document is written ([`ParentLinksDocument`]). Memory that runs out
 /// (in Wasm, where working room is reserved before each step) is
 /// `FH_E_RANGE`, never a verdict.
 pub fn verify_parent_links<'a, P: Parents<'a> + ?Sized>(
@@ -1951,59 +1806,8 @@ pub fn verify_parent_links<'a, P: Parents<'a> + ?Sized>(
         Err(ParentLinkError::Engine(e)) => return Err(e.into()),
         Err(ParentLinkError::OutOfMemory(m)) => return Err(Failure::new(rc::RANGE, m)),
     };
-    parentlinks_document(&report)
-}
-
-/// The parent-link document: the PyO3 `verify_parent_links` dict, with
-/// reports in this interface's report shape ([`report`]):
-///
-/// - `status` (`pass`, `fail` or `not-run`) and `require_all`;
-/// - `claims`, in header order: `index`, `header_type`, `checksum`
-///   (each null for an incomplete claim's empty text), `relationship`,
-///   `verdict` (`checked-pass`, `checked-fail`, `not-checked`), `reason`
-///   (null, or `no-supplied-parent-of-type`, `no-readable-parent-of-type`,
-///   `incomplete-claim`) and `parents` (the indices it names);
-/// - `parents`, in call order: `label` (verbatim), `disposition`
-///   (`recorded-match`, `not-recorded`, `unchecked`, `compared-no-match`),
-///   `code` and `message` (an unchecked parent's first error), `report`
-///   (the parent's own verify report) and `reference` (the reference
-///   reader's view: `status` `read`, `unread`, `raised` or `limit`, with
-///   `checksum`, `header_type`, `metadata`, `reason`, `type`, `message`,
-///   `exact` and `diagnostic`, each null where it does not apply);
-/// - `target`, the target's report;
-/// - `diagnostics`: the parent-link diagnostics, each with `parent` (the
-///   parent's index, or null);
-/// - `notices`.
-///
-/// Written without a JSON tree for the whole: each piece (a claim, a parent
-/// row, a report, a diagnostic) is built and written in turn, first into a
-/// counter, then into one buffer of exactly that size, allocated fallibly.
-/// In Wasm room for the largest piece's tree is reserved and released
-/// before each pass, so a document that does not fit is `FH_E_RANGE`.
-pub fn parentlinks_document(report: &ParentLinkReport) -> Result<String, Failure> {
-    let piece_room = largest_piece(report);
-    reserve_document_room(piece_room)?;
-    let mut count = Count(0);
-    write_parentlinks(&mut count, report).expect("counting cannot fail");
-    let mut out = parentlinks_buffer(count.0, isize::MAX as u64)?;
-    reserve_document_room(piece_room)?;
-    write_parentlinks(&mut out, report).expect("a Vec takes the bytes");
-    debug_assert_eq!(
-        out.len() as u64,
-        count.0,
-        "the document's size was counted exactly"
-    );
-    Ok(String::from_utf8(out).expect("JSON is UTF-8"))
-}
-
-/// Room beside the largest piece's tree: the writer's small buffers.
-const DOCUMENT_FIXED: usize = 256 << 10;
-
-/// Reserve and release room for one piece's JSON tree (Wasm only, where
-/// memory only grows; natively a freed block goes back to the system).
-fn reserve_document_room(piece: usize) -> Result<(), Failure> {
-    reserve_room(
-        DOCUMENT_FIXED.saturating_add(piece),
+    document(
+        &ParentLinksDocument(&report),
         "write the parent-link document",
     )
 }
@@ -2025,286 +1829,6 @@ fn reserve_room(bytes: usize, what: &'static str) -> Result<(), Failure> {
         ));
     }
     Ok(())
-}
-
-/// [`document_buffer`] for the parent-link document.
-fn parentlinks_buffer(len: u64, max: u64) -> Result<Vec<u8>, Failure> {
-    let mut out = Vec::new();
-    let fits = len <= max
-        && usize::try_from(len)
-            .ok()
-            .is_some_and(|n| out.try_reserve_exact(n).is_ok());
-    if !fits {
-        return Err(Failure::new(
-            rc::RANGE,
-            format!(
-                "the parent-link document of {len} bytes does not fit in the module's memory; \
-                 use a host with more memory"
-            ),
-        ));
-    }
-    Ok(out)
-}
-
-/// Bytes a JSON tree node costs, about (a `serde_json::Value`, its map
-/// entry or array slot and the map's index), for the room estimate.
-const TREE_NODE: usize = 128;
-
-/// An upper estimate of the JSON tree of `v` (`Value::to_json`): its nodes
-/// and its text, twice.
-fn value_tree(v: &Value) -> usize {
-    match v {
-        Value::Null | Value::Bool(_) => TREE_NODE,
-        // The tree's number holds the canonical text (serde_json's
-        // arbitrary precision), not the source text: the value itself,
-        // with its source text, is already held (review of P12, round 4).
-        Value::Number(n) => TREE_NODE.saturating_add(2 * n.json_text().len()),
-        Value::String(s) => TREE_NODE.saturating_add(2 * s.len()),
-        Value::Array(items) => items
-            .iter()
-            .fold(TREE_NODE, |a, item| a.saturating_add(value_tree(item))),
-        Value::Object(entries) => entries.iter().fold(TREE_NODE, |a, (k, item)| {
-            a.saturating_add(TREE_NODE + 2 * k.len())
-                .saturating_add(value_tree(item))
-        }),
-    }
-}
-
-fn diagnostic_tree(d: &Diagnostic) -> usize {
-    let text = d.message.len()
-        + d.code.len()
-        + d.rule.map_or(0, str::len)
-        + d.location.json_pointer.as_ref().map_or(0, String::len);
-    16 * TREE_NODE + 2 * text
-}
-
-fn report_tree(r: &Report) -> usize {
-    let diagnostics = r
-        .diagnostics
-        .iter()
-        .fold(0usize, |a, d| a.saturating_add(diagnostic_tree(d)));
-    let limits = r.provenance.limits_applied.len() * 4 * TREE_NODE;
-    (64 * TREE_NODE + 4096)
-        .saturating_add(limits)
-        .saturating_add(diagnostics)
-        .saturating_add(r.metadata.as_ref().map_or(0, value_tree))
-}
-
-fn reference_tree(view: &ReferenceParent) -> usize {
-    16 * TREE_NODE
-        + match view {
-            ReferenceParent::Read {
-                checksum, metadata, ..
-            } => (2 * checksum.len()).saturating_add(value_tree(metadata)),
-            ReferenceParent::Unread { reason, .. } => 2 * reason.len(),
-            ReferenceParent::Raised {
-                python_type,
-                message,
-                ..
-            } => 2 * (python_type.len() + message.len()),
-            ReferenceParent::Limit(d) => diagnostic_tree(d),
-        }
-}
-
-/// The largest piece's tree, estimated (see [`parentlinks_document`]).
-fn largest_piece(r: &ParentLinkReport) -> usize {
-    let claims = r.claims.iter().map(|c| {
-        let n = match &c.verdict {
-            ClaimVerdict::CheckedPass { parents } => parents.len(),
-            ClaimVerdict::CheckedFail { compared } => compared.len(),
-            ClaimVerdict::NotChecked {
-                reason: NotCheckedReason::NoReadableParentOfType { unreadable, .. },
-            } => unreadable.len(),
-            ClaimVerdict::NotChecked { .. } => 0,
-        };
-        let text =
-            c.header_type.len() + c.checksum.len() + c.relationship.as_ref().map_or(0, String::len);
-        (16 * TREE_NODE + 2 * text).saturating_add(n.saturating_mul(TREE_NODE))
-    });
-    let parents = r.parents.iter().map(|p| {
-        (16 * TREE_NODE + 2 * p.label.len())
-            .saturating_add(report_tree(&p.report))
-            .saturating_add(reference_tree(&p.reference))
-            .saturating_add(match &p.disposition {
-                ParentDisposition::Unchecked { code, message } => 2 * (code.len() + message.len()),
-                _ => 0,
-            })
-    });
-    let diagnostics = r.diagnostics.iter().map(diagnostic_tree);
-    claims
-        .chain(parents)
-        .chain(diagnostics)
-        .chain(std::iter::once(report_tree(&r.target_report)))
-        .max()
-        .unwrap_or(0)
-}
-
-fn claim_json(claim: &Claim) -> Json {
-    let Claim {
-        index,
-        header_type,
-        checksum,
-        relationship,
-        verdict,
-    } = claim;
-    // Empty claim text (an incomplete claim) is null, as PyO3 gives None
-    // and the C ABI reports it absent (FH_E_RANGE).
-    let text = |t: &str| (!t.is_empty()).then(|| t.to_owned());
-    let (name, reason, parents): (&str, Option<&str>, &[usize]) = match verdict {
-        ClaimVerdict::CheckedPass { parents } => ("checked-pass", None, parents),
-        ClaimVerdict::CheckedFail { compared } => ("checked-fail", None, compared),
-        ClaimVerdict::NotChecked { reason } => match reason {
-            NotCheckedReason::NoSuppliedParentOfType { header_type: _ } => {
-                ("not-checked", Some("no-supplied-parent-of-type"), &[])
-            }
-            NotCheckedReason::NoReadableParentOfType {
-                header_type: _,
-                unreadable,
-            } => (
-                "not-checked",
-                Some("no-readable-parent-of-type"),
-                unreadable,
-            ),
-            NotCheckedReason::IncompleteClaim => ("not-checked", Some("incomplete-claim"), &[]),
-        },
-    };
-    json!({
-        "index": index,
-        "header_type": text(header_type),
-        "checksum": text(checksum),
-        "relationship": relationship,
-        "verdict": name,
-        "reason": reason,
-        "parents": parents,
-    })
-}
-
-/// The reference reader's view of a parent (PyO3 `reference_to_py`).
-fn reference_json(view: &ReferenceParent) -> Json {
-    let mut out = json!({
-        "status": "read",
-        "checksum": null,
-        "header_type": null,
-        "metadata": null,
-        "reason": null,
-        "type": null,
-        "message": null,
-        "exact": null,
-        "diagnostic": null,
-    });
-    match view {
-        ReferenceParent::Read {
-            checksum,
-            header_type,
-            metadata: record,
-        } => {
-            out["checksum"] = json!(checksum);
-            out["header_type"] = json!(header_type);
-            out["metadata"] = metadata(record);
-        }
-        ReferenceParent::Unread {
-            reason,
-            reason_exact,
-        } => {
-            out["status"] = json!("unread");
-            out["reason"] = json!(reason);
-            out["exact"] = json!(reason_exact);
-        }
-        ReferenceParent::Raised {
-            python_type,
-            message,
-            message_exact,
-        } => {
-            out["status"] = json!("raised");
-            out["type"] = json!(python_type);
-            out["message"] = json!(message);
-            out["exact"] = json!(message_exact);
-        }
-        ReferenceParent::Limit(d) => {
-            out["status"] = json!("limit");
-            out["diagnostic"] = diagnostic(d);
-        }
-    }
-    out
-}
-
-/// One parent row, without its report and view (written after it).
-fn parent_head(row: &ParentRow) -> Json {
-    let ParentRow {
-        label,
-        disposition,
-        report: _,
-        reference: _,
-    } = row;
-    let (code, message) = match disposition {
-        ParentDisposition::Unchecked { code, message } => (Some(code), Some(message)),
-        ParentDisposition::RecordedMatch
-        | ParentDisposition::NotRecorded
-        | ParentDisposition::ComparedNoMatch => (None, None),
-    };
-    json!({
-        "label": label,
-        "disposition": disposition.as_str(),
-        "code": code,
-        "message": message,
-    })
-}
-
-/// Write `{` then the members of a JSON object `head` without its closing
-/// brace (so more members can follow).
-fn write_open(out: &mut impl std::io::Write, head: &Json) -> std::io::Result<()> {
-    let text = serde_json::to_vec(head)?;
-    out.write_all(&text[..text.len() - 1])
-}
-
-/// The parent-link document, piece by piece (see [`parentlinks_document`]).
-fn write_parentlinks(out: &mut impl std::io::Write, r: &ParentLinkReport) -> std::io::Result<()> {
-    let ParentLinkReport {
-        status,
-        require_all,
-        claims,
-        parents,
-        target: _,
-        target_report,
-        diagnostics,
-        diagnostic_parents,
-        notices,
-    } = r;
-    out.write_all(b"{\"status\":")?;
-    serde_json::to_writer(&mut *out, status.as_str())?;
-    write!(out, ",\"require_all\":{require_all},\"claims\":[")?;
-    for (i, claim) in claims.iter().enumerate() {
-        if i > 0 {
-            out.write_all(b",")?;
-        }
-        serde_json::to_writer(&mut *out, &claim_json(claim))?;
-    }
-    out.write_all(b"],\"parents\":[")?;
-    for (i, row) in parents.iter().enumerate() {
-        if i > 0 {
-            out.write_all(b",")?;
-        }
-        write_open(out, &parent_head(row))?;
-        out.write_all(b",\"report\":")?;
-        serde_json::to_writer(&mut *out, &report_json(&row.report))?;
-        out.write_all(b",\"reference\":")?;
-        serde_json::to_writer(&mut *out, &reference_json(&row.reference))?;
-        out.write_all(b"}")?;
-    }
-    out.write_all(b"],\"target\":")?;
-    serde_json::to_writer(&mut *out, &report_json(target_report))?;
-    out.write_all(b",\"diagnostics\":[")?;
-    for (i, (d, parent)) in diagnostics.iter().zip(diagnostic_parents).enumerate() {
-        if i > 0 {
-            out.write_all(b",")?;
-        }
-        let mut item = diagnostic(d);
-        item["parent"] = json!(parent);
-        serde_json::to_writer(&mut *out, &item)?;
-    }
-    out.write_all(b"],\"notices\":")?;
-    serde_json::to_writer(&mut *out, notices)?;
-    out.write_all(b"}")
 }
 
 // ----------------------------------------------------------------- FHGM
@@ -2354,7 +1878,7 @@ impl<'a> Predecessors<'a> for [&'a [u8]] {
 /// contract, then the predecessors (the table, then each in turn), before
 /// anything sized by them is allocated. Then
 /// `Engine::try_fhgm_check_models` runs, and the document is written
-/// ([`fhgm_document`]). Memory that runs out (in Wasm, where working room
+/// ([`FhgmDocument`]). Memory that runs out (in Wasm, where working room
 /// is reserved before each step) is `FH_E_RANGE`, never a verdict.
 pub fn fhgm_check_models<'a, P: Predecessors<'a> + ?Sized>(
     engine: &Engine,
@@ -2382,7 +1906,7 @@ pub fn fhgm_check_models<'a, P: Predecessors<'a> + ?Sized>(
         predecessors.get(i)?;
     }
     let mut views: Vec<&[u8]> = Vec::new();
-    if views.try_reserve_exact(count).is_err() {
+    if views.try_grow_exact(count).is_err() {
         return Err(Failure::new(
             rc::RANGE,
             format!(
@@ -2405,344 +1929,7 @@ pub fn fhgm_check_models<'a, P: Predecessors<'a> + ?Sized>(
     }
 }
 
-/// The FHGM document: the PyO3 `fhgm_check_models` dict (Tools-Python
-/// `FhgmResult`'s fields), every key present:
-///
-/// - `status`: `report` (a layered report, with model-rule rejections
-///   inside it), `lane` (the reference's `FHGMLaneError`: the lane is
-///   closed or its pinned bytes drifted; `message`), `raised` (the
-///   reference raises reading the carrier or a predecessor: `raised` is
-///   `{type, message, exact}`) or `limit` (an engine limit; `diagnostic`);
-/// - `report`: `label`, `contract` (the selected contract's identity, an
-///   object whose text is the C ABI's and PyO3's compact JSON, keys in the
-///   reference's order), `model`, `header`, `feature` (`pass`, `reject`,
-///   `not-run`), `checksum` (`verify`, `stale`, `not-run`),
-///   `feature_reason`, `rule`, `reason`, `base`, `base_sha256`, `records`,
-///   `pointers` (`{modelId, verdict, detail}`), `history`, `disclosure`,
-///   `rules` (`K1`..`K6`: `{status, reason}`), `snapshots` (`{subject,
-///   rules}`), `warnings` and `lines` (the report block); or null;
-/// - `inexact` (fields whose text is the engine's own) and `divergences`
-///   (the pinned divergences the run touched, for a report or a raise);
-/// - `message`, `raised`, `diagnostic`: each null unless its status.
-///
-/// Written without a JSON tree: first into a counter, then into one buffer
-/// of exactly that size, allocated fallibly; in Wasm room for the report's
-/// lines is reserved first, so a document that does not fit is
-/// `FH_E_RANGE`.
-pub fn fhgm_document(result: Result<&FhgmReport, &FhgmError>) -> Result<String, Failure> {
-    let lines = match result {
-        Ok(report) => {
-            reserve_fhgm_room(lines_room(report))?;
-            Some(report.lines())
-        }
-        Err(_) => None,
-    };
-    let mut count = Count(0);
-    write_fhgm(&mut count, result, lines.as_deref()).expect("counting cannot fail");
-    let mut out = fhgm_buffer(count.0, isize::MAX as u64)?;
-    write_fhgm(&mut out, result, lines.as_deref()).expect("a Vec takes the bytes");
-    debug_assert_eq!(
-        out.len() as u64,
-        count.0,
-        "the document's size was counted exactly"
-    );
-    Ok(String::from_utf8(out).expect("JSON is UTF-8"))
-}
-
-/// At most the size of `FhgmReport::lines` (each line is a `format!` grown
-/// by doubling, so twice its text while it is built): the label on every
-/// line, the reason, base and disclosure, and per pointer its identity (a
-/// Python `repr`, at most four bytes per byte) and detail.
-fn lines_room(r: &FhgmReport) -> usize {
-    let per_line = r.label.len() + 96;
-    let text = |t: &Option<String>| t.as_ref().map_or(0, String::len);
-    let fixed = (8 * per_line)
-        .saturating_add(r.feature_reason.len())
-        .saturating_add(text(&r.reason))
-        .saturating_add(text(&r.rule))
-        .saturating_add(text(&r.base))
-        .saturating_add(text(&r.base_sha256))
-        .saturating_add(text(&r.disclosure));
-    let pointers = r.pointers.iter().fold(0usize, |a, p| {
-        a.saturating_add(per_line)
-            .saturating_add(p.model_id.len().saturating_mul(4))
-            .saturating_add(p.verdict.len())
-            .saturating_add(p.detail.len())
-    });
-    fixed.saturating_add(pointers).saturating_mul(2)
-}
-
-/// Reserve and release room for the report's lines (Wasm only, where
-/// memory only grows; natively a freed block goes back to the system).
-fn reserve_fhgm_room(lines: usize) -> Result<(), Failure> {
-    if !cfg!(target_arch = "wasm32") {
-        return Ok(());
-    }
-    let bytes = DOCUMENT_FIXED.saturating_add(lines);
-    let mut room = Vec::<u8>::new();
-    if crate::oracle::try_room(&mut room, bytes, "write the FHGM document").is_err() {
-        return Err(Failure::new(
-            rc::RANGE,
-            format!(
-                "memory ran out reserving room to write the FHGM document ({bytes} bytes); use a \
-                 host with more memory"
-            ),
-        ));
-    }
-    Ok(())
-}
-
-/// [`document_buffer`] for the FHGM document.
-fn fhgm_buffer(len: u64, max: u64) -> Result<Vec<u8>, Failure> {
-    let mut out = Vec::new();
-    let fits = len <= max
-        && usize::try_from(len)
-            .ok()
-            .is_some_and(|n| out.try_reserve_exact(n).is_ok());
-    if !fits {
-        return Err(Failure::new(
-            rc::RANGE,
-            format!(
-                "the FHGM document of {len} bytes does not fit in the module's memory; use a host \
-                 with more memory"
-            ),
-        ));
-    }
-    Ok(out)
-}
-
-/// A JSON array of strings, written item by item.
-fn write_strings<S: AsRef<str>>(out: &mut impl std::io::Write, items: &[S]) -> std::io::Result<()> {
-    out.write_all(b"[")?;
-    for (i, item) in items.iter().enumerate() {
-        if i > 0 {
-            out.write_all(b",")?;
-        }
-        serde_json::to_writer(&mut *out, item.as_ref())?;
-    }
-    out.write_all(b"]")
-}
-
-/// `{"K1": {"status", "reason"}, ...}` (PyO3 `rules_to_py`).
-fn write_rules(
-    out: &mut impl std::io::Write,
-    rules: &std::collections::BTreeMap<String, RuleEvidence>,
-) -> std::io::Result<()> {
-    out.write_all(b"{")?;
-    for (i, (name, evidence)) in rules.iter().enumerate() {
-        let RuleEvidence { status, reason } = evidence;
-        if i > 0 {
-            out.write_all(b",")?;
-        }
-        serde_json::to_writer(&mut *out, name)?;
-        out.write_all(b":{\"status\":")?;
-        serde_json::to_writer(&mut *out, status.as_str())?;
-        out.write_all(b",\"reason\":")?;
-        serde_json::to_writer(&mut *out, reason)?;
-        out.write_all(b"}")?;
-    }
-    out.write_all(b"}")
-}
-
-/// An optional string as JSON (null when absent).
-fn write_text(out: &mut impl std::io::Write, text: Option<&str>) -> std::io::Result<()> {
-    match text {
-        Some(t) => serde_json::to_writer(&mut *out, t).map_err(Into::into),
-        None => out.write_all(b"null"),
-    }
-}
-
-/// The report object (PyO3 `fhgm_to_py`'s `report`), `lines` its lines.
-fn write_fhgm_report(
-    out: &mut impl std::io::Write,
-    r: &FhgmReport,
-    lines: &[String],
-) -> std::io::Result<()> {
-    let FhgmReport {
-        label,
-        contract,
-        model,
-        header,
-        checksum,
-        feature,
-        feature_reason,
-        rule,
-        reason,
-        base,
-        base_sha256,
-        records,
-        pointers,
-        history,
-        disclosure,
-        rules,
-        snapshots,
-        warnings,
-        inexact: _,
-        divergences: _,
-    } = r;
-    out.write_all(b"{\"label\":")?;
-    serde_json::to_writer(&mut *out, label)?;
-    out.write_all(b",\"contract\":")?;
-    serde_json::to_writer(&mut *out, contract)?;
-    for (key, value) in [
-        ("model", model.as_str()),
-        ("header", header.as_str()),
-        ("checksum", checksum.as_str()),
-        ("feature", feature.as_str()),
-        ("feature_reason", feature_reason.as_str()),
-    ] {
-        write!(out, ",\"{key}\":")?;
-        serde_json::to_writer(&mut *out, value)?;
-    }
-    for (key, value) in [
-        ("rule", rule),
-        ("reason", reason),
-        ("base", base),
-        ("base_sha256", base_sha256),
-    ] {
-        write!(out, ",\"{key}\":")?;
-        write_text(out, value.as_deref())?;
-    }
-    out.write_all(b",\"records\":")?;
-    match records {
-        Some(n) => write!(out, "{n}")?,
-        None => out.write_all(b"null")?,
-    }
-    out.write_all(b",\"pointers\":[")?;
-    for (i, pointer) in pointers.iter().enumerate() {
-        let Pointer {
-            model_id,
-            verdict,
-            detail,
-        } = pointer;
-        if i > 0 {
-            out.write_all(b",")?;
-        }
-        out.write_all(b"{\"modelId\":")?;
-        serde_json::to_writer(&mut *out, model_id)?;
-        out.write_all(b",\"verdict\":")?;
-        serde_json::to_writer(&mut *out, verdict)?;
-        out.write_all(b",\"detail\":")?;
-        serde_json::to_writer(&mut *out, detail)?;
-        out.write_all(b"}")?;
-    }
-    write!(out, "],\"history\":{history},\"disclosure\":")?;
-    write_text(out, disclosure.as_deref())?;
-    out.write_all(b",\"rules\":")?;
-    write_rules(out, rules)?;
-    out.write_all(b",\"snapshots\":[")?;
-    for (i, snapshot) in snapshots.iter().enumerate() {
-        let SnapshotEvidence { subject, rules } = snapshot;
-        if i > 0 {
-            out.write_all(b",")?;
-        }
-        out.write_all(b"{\"subject\":")?;
-        serde_json::to_writer(&mut *out, subject)?;
-        out.write_all(b",\"rules\":")?;
-        write_rules(out, rules)?;
-        out.write_all(b"}")?;
-    }
-    out.write_all(b"],\"warnings\":")?;
-    write_strings(out, warnings)?;
-    out.write_all(b",\"lines\":")?;
-    write_strings(out, lines)?;
-    out.write_all(b"}")
-}
-
-/// The FHGM document, piece by piece (see [`fhgm_document`]).
-fn write_fhgm(
-    out: &mut impl std::io::Write,
-    result: Result<&FhgmReport, &FhgmError>,
-    lines: Option<&[String]>,
-) -> std::io::Result<()> {
-    let status = match result {
-        Ok(_) => "report",
-        Err(FhgmError::Lane(_)) => "lane",
-        Err(FhgmError::Raised { .. }) => "raised",
-        Err(FhgmError::Limit(_)) => "limit",
-        Err(FhgmError::Engine(_)) => unreachable!("a call failure has no document"),
-    };
-    write!(out, "{{\"status\":\"{status}\",\"report\":")?;
-    match result {
-        Ok(report) => write_fhgm_report(out, report, lines.unwrap_or_default())?,
-        Err(_) => out.write_all(b"null")?,
-    }
-    let no_marks: &[&str] = &[];
-    let (inexact, divergences) = match result {
-        Ok(r) => (r.inexact.as_slice(), r.divergences.as_slice()),
-        Err(FhgmError::Raised { divergences, .. }) => (no_marks, divergences.as_slice()),
-        Err(_) => (no_marks, no_marks),
-    };
-    out.write_all(b",\"inexact\":")?;
-    write_strings(out, inexact)?;
-    out.write_all(b",\"divergences\":")?;
-    write_strings(out, divergences)?;
-    out.write_all(b",\"message\":")?;
-    match result {
-        Err(FhgmError::Lane(message)) => serde_json::to_writer(&mut *out, message)?,
-        _ => out.write_all(b"null")?,
-    }
-    out.write_all(b",\"raised\":")?;
-    match result {
-        Err(FhgmError::Raised {
-            python_type,
-            message,
-            message_exact,
-            divergences: _,
-        }) => {
-            out.write_all(b"{\"type\":")?;
-            serde_json::to_writer(&mut *out, python_type)?;
-            out.write_all(b",\"message\":")?;
-            serde_json::to_writer(&mut *out, message)?;
-            write!(out, ",\"exact\":{message_exact}}}")?;
-        }
-        _ => out.write_all(b"null")?,
-    }
-    out.write_all(b",\"diagnostic\":")?;
-    match result {
-        Err(FhgmError::Limit(d)) => serde_json::to_writer(&mut *out, &diagnostic(d))?,
-        _ => out.write_all(b"null")?,
-    }
-    out.write_all(b"}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-
-    /// Review of #309 (P1): on wasm32 a document of 2^32 bytes or more
-    /// wrapped a `usize` count, and reserving the wrapped size panicked
-    /// ("capacity overflow"), poisoning the instance. The count is 64-bit
-    /// and saturating, and a size over the largest allocation is FH_E_RANGE.
-    #[test]
-    fn a_document_over_the_largest_allocation_is_range() {
-        let mut count = Count(u64::from(u32::MAX) - 1);
-        count.write_all(&[0; 4]).unwrap();
-        assert_eq!(count.0, (1 << 32) + 2, "not wrapped at 2^32");
-        let mut huge = Count(u64::MAX - 1);
-        huge.write_all(&[0; 4]).unwrap();
-        assert_eq!(huge.0, u64::MAX, "saturates");
-        // wasm32's largest allocation is isize::MAX = 2^31 - 1.
-        let wasm32_max = i32::MAX as u64;
-        for len in [wasm32_max + 1, 1 << 32, (1 << 32) + 2, u64::MAX] {
-            let failure = document_buffer(len, wasm32_max).unwrap_err();
-            assert_eq!(failure.code, rc::RANGE, "{len}");
-            assert!(
-                failure
-                    .message
-                    .contains(&format!("the SeqCol document of {len} bytes does not fit")),
-                "{}",
-                failure.message
-            );
-        }
-        assert_eq!(document_buffer(16, wasm32_max).unwrap().capacity(), 16);
-        // Natively, more than memory can hold is FH_E_RANGE too, not an abort.
-        assert_eq!(
-            document_buffer(isize::MAX as u64, isize::MAX as u64)
-                .unwrap_err()
-                .code,
-            rc::RANGE
-        );
-    }
+fn fhgm_document(result: Result<&FhgmReport, &FhgmError>) -> Result<String, Failure> {
+    let doc = FhgmDocument::new(result).map_err(|e| Failure::from(e.clone()))?;
+    document(&doc, "write the FHGM document")
 }

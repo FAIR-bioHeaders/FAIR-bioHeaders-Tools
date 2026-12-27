@@ -74,10 +74,8 @@ moved the SeqCol collection onto its own engine limit,
   dropped before any error is built; a call in which the allocator's
   emergency block was released, with memory then too full to take it back
   (64 KiB in one piece), stops the same way (Tools#320). A later call that
-  finds memory still that full is refused before it starts, with
-  `FH_E_RANGE`: its streams and handles stay usable, and the same call works
-  once memory is free. Only a small allocation elsewhere
-  meeting full memory can still trap. wasm32 memory is at most 4 GiB
+  finds memory still that full is refused before it starts (under Limits).
+  wasm32 memory is at most 4 GiB
   (Node) and under 2 GiB on Chicory, so a collection near the 2 GiB
   default can run out of memory first, which is the clean `FH_E_RANGE`
   above; on Chicory read large FASTAs in chunks, and lower the limit
@@ -99,8 +97,9 @@ moved the SeqCol collection onto its own engine limit,
   about 16 after a list doubles and about 24 while it moves; 4.5 GiB, plain or gzip, streamed under Node in about 15 to
   18 seconds). A feed answers `need-more`, or `complete` once the verdict
   is known (a rejection, a reference raise or no statistics; later feeds
-  read nothing). Running out of memory is `FH_E_RANGE` (never a trap but
-  in the emergency block's gap under Limits) and finishes only that stream: later feeds and the finish are `FH_E_STATE`,
+  read nothing). Running out of memory is `FH_E_RANGE` (never a trap)
+  and finishes only that stream (unless the call was refused before it
+  began, under Limits): later feeds and the finish are `FH_E_STATE`,
   and the free still works. JS `engine.vitalStats`,
   `engine.vitalStatsStream()`, `engine.vitalStatsChunks(chunks)` (an
   iterable or async iterable of bytes; it stops reading at the verdict);
@@ -433,10 +432,15 @@ the metadata, so about 0.5 GiB at the default limit.
   0.9, so a fallible 64 KiB buffer cannot spend it, review of #318): a call that runs out of
   memory with almost nothing left beside its inputs builds its
   `FH_E_RANGE` failure from it instead of trapping. A call that spends it
-  leaves none: it is taken back after a later call that returns a result,
-  when memory allows, and until then a failing call with almost nothing
-  free (under about 1 KiB, say after the host's own `fh_alloc` buffers
-  took the rest) can still trap. The host's buffers never use it.
+  leaves none until it can be taken back. The host's buffers never use it.
+- A call is refused before it begins when a little over 4 KiB cannot be had
+  beside its inputs, or when that block is spent and cannot be taken back:
+  `FH_E_RANGE`, "memory ran out before the call began". It touched nothing:
+  its streams and handles stay usable, and the same call works once memory is
+  free. After any other `FH_E_RANGE` a stream is finished. A host method that
+  makes several module calls for one chunk (the strip, combine and migrate
+  streams' `pieces`, `write` and `feed`) can be refused after part of the chunk
+  was read: do not give it that chunk again; start the stream again.
 - Making a gzip/BGZF decoder that does not fit is `FH_E_RANGE`, in every
   call and stream (T088, Tools#310; before, the calls that reserve no
   working room trapped there: the chunked SeqCol's first gzip feed with

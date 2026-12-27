@@ -74,7 +74,7 @@ neither saw (stale), and on a `"trap": true` entry that never trapped.
 
 The probes start each call with the emergency block held. A call that spends it while memory
 stays full does not get it back (`rearm`), and the next call has nothing to fall back on
-(Tools#320). A test therefore calls every result-returning export in that state (38, the list
+(Tools#320). A test therefore called (until PR-11) every result-returning export in that state (38, the list
 checked against the module's exports); those that trap must be exactly the baseline's
 `spent_block` list. On `main` 37 of the 38 trap, all but `fh_seqcol_stream_finish`,
 which allocates nothing infallibly before its document's own check of the block (Tools#320), by when
@@ -83,6 +83,34 @@ it can take the block back, and returns its result: it is one gap, in no export 
 The phase ends with the baseline empty (SC-002): no
 entries at all, fallible ones included, so each entry is removed either by fixing the
 allocation or by a room that covers the buffer.
+
+*Amended in PR-11.* 29 entries were left, nearly all of them buffers that grow with the input
+and ask for their memory fallibly (`try_reserve`): the call fails cleanly when the growth does, and
+a room for it beforehand would double what a call needs, or guess. So the oracle is told of them:
+
+- `room_mark::TryGrow` grows a `Vec` or `String` fallibly and marks the block it got. Only a
+  request that could have failed can be marked. The oracle then raises the segment's ceiling to
+  the live bytes, *not past them*: the growth pays for itself and nothing else, and any later
+  infallible block beyond the room is still a violation (`oracle.rs`'s tests).
+- That showed what the entries had hidden: a growth can take the memory the call reserved for its
+  small blocks. So where infallible blocks can follow a growth, 8 KiB are reserved and released
+  after it (`strip::small_room`, 256 KiB in vital stats), and without them the buffer is given back first
+  (`small_room_beside`), so that the error message has its memory. Wasm only.
+- Every export begins with a room of a little over 4 KiB (`api::begin_call`): more than the
+  emergency block serves, or at full memory the block itself would be taken for it. A call that
+  cannot have it is refused having touched nothing (T088's fixed result).
+- One real trap was found: the chunked SeqCol was the only stream whose strip stage did not grow
+  its header buffer fallibly (on `main` too).
+
+With every call refused before it can spend the emergency block, the `spent_block` test now calls
+every export with memory full and the block held: each is refused, and works once memory is free.
+Both harnesses assert that the baseline is empty.
+
+Probing no longer starts from an overrun, as there is none: for some cases of every call (Node 8 a
+process, and any with half again as many crossings; Java 1) each crossing is refused in turn, and
+none may trap. The oracle build also exports `fh_test_room_overrun`, a call that breaks the rule on
+purpose: both harnesses require the oracle to report it and the probe to trap there, or an oracle
+that had stopped looking would pass everything.
 
 Release identity: without the feature every hook is an `#[inline(always)]` no-op, and the release
 module built with `RUSTC_BOOTSTRAP=1 RUSTFLAGS=-Zlocation-detail=none` is byte-identical to the

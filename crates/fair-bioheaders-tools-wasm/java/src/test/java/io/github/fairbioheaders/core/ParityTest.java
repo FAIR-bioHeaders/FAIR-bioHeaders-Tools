@@ -569,8 +569,7 @@ class ParityTest {
     /**
      * The room oracle over every parity case (specs/021 R-01, SC-002, T008): the cases replayed on
      * the {@code room-oracle} build ({@code -Dfhcore.oracleModule}), the same bytes required, and
-     * after each case no overrun the baseline does not cover; a case that overran has its
-     * crossings probed ({@link RoomOracle#probeCrossings}).
+     * after each case no overrun; a case of each call has its crossings probed ({@link RoomOracle#probeCrossings}).
      */
     @Test
     void theRoomOracleOverEveryParityCase() throws Exception {
@@ -582,6 +581,7 @@ class ParityTest {
         List<String> differ = new ArrayList<>();
         int n = 0;
         int overruns = 0;
+        int probed = 0;
         try (BufferedReader in = Files.newBufferedReader(Path.of(cases), StandardCharsets.UTF_8)) {
             String line;
             while ((line = in.readLine()) != null) {
@@ -611,7 +611,8 @@ class ParityTest {
                 }
                 List<JsonNode> found = RoomOracle.check(core, "parity case " + id);
                 overruns += found.size();
-                if (!found.isEmpty() && RoomOracle.shouldProbe(found)) {
+                if (RoomOracle.shouldProbe(call, RoomOracle.crossings(core))) {
+                    probed++;
                     RoomOracle.probeCrossings(found, k -> {
                         try {
                             FhCore probe = RoomOracle.core();
@@ -637,7 +638,7 @@ class ParityTest {
                 }
             }
         }
-        System.out.println("room oracle: " + n + " parity cases, " + overruns + " baseline overruns");
+        System.out.println("room oracle: " + n + " parity cases, " + overruns + " baseline overruns, " + probed + " cases probed");
         assertEquals(List.of(), differ.subList(0, Math.min(50, differ.size())), differ.size() + " cases differ on the oracle build");
     }
 }

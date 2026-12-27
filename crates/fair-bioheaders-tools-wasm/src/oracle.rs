@@ -25,15 +25,20 @@
 //!   (`fair_bioheaders_tools::room_mark`). A marked block given straight
 //!   back raises the segment's ceiling, and turns a segment with no room
 //!   into one of its own, `what` "a room the engine reserved".
-//! - The *ceiling* is `L0 + b` (raised by engine rooms). An excess over it
+//! - A *fallible growth*: a buffer the engine grew with `try_reserve` and
+//!   told the hooks of (`room_mark::TryGrow`). Without the memory the call
+//!   fails with its error, so it is no overrun: the ceiling rises to the
+//!   live bytes with it, and no further, so whatever the call then allocates
+//!   infallibly must have room of its own.
+//! - The *ceiling* is `L0 + b` (raised by engine rooms and such growths). An excess over it
 //!   is recorded when it happens, so a later engine room cannot cover an
 //!   earlier peak. A shrinking `realloc` is in place and never counts.
 //! - A violation: live bytes above the ceiling inside a segment. The
 //!   reservation was released before the allocations it stands for, so
 //!   past the ceiling an allocation can meet full memory.
 //!
-//! Not every violation can trap: the engine's fallible buffers
-//! (`try_reserve`, FR-012) fail with `FH_E_RANGE` instead. The allocator
+//! Not every violation can trap: a fallible buffer not marked so (a hash
+//! table's `try_reserve`) fails with `FH_E_RANGE` instead. The allocator
 //! cannot tell them apart, so `fh_test_room_probe(k)` does: `PROVEN` is the
 //! memory a reservation proved free, an allocation past it is a
 //! *crossing*, and the probe refuses the k-th crossing, and every later
@@ -46,8 +51,8 @@
 //! Violations are kept, merged by export and `what` (the largest excess),
 //! in a fixed table of statics: the oracle allocates nothing, so the module
 //! meets the same heap with the feature on as off. `fh_test_room_violations`
-//! and `fh_test_room_report` read them; the known ones are listed in
-//! `tests/data/room-oracle-baseline.json`, which may only shrink.
+//! and `fh_test_room_report` read them. None is allowed: the list of known
+//! ones, `tests/data/room-oracle-baseline.json`, is empty and stays so.
 //!
 //! Without the feature every hook is an empty inline function and the
 //! release module's code is identical to a build without this file (its
@@ -298,6 +303,12 @@ mod on {
 
     /// A block taken from the system allocator at `ptr`.
     pub(crate) fn taken(layout: Layout, ptr: *mut u8) {
+        last_is(layout, ptr);
+        grow(chunk(layout));
+    }
+
+    /// Remember the block about to be counted, and the segment before it.
+    fn last_is(layout: Layout, ptr: *mut u8) {
         let seg = SEGMENT.get();
         LAST.set(seg.map(|s| Last {
             ptr: ptr as usize,
@@ -309,7 +320,6 @@ mod on {
             excess: s.excess,
             overran: s.overran,
         }));
-        grow(chunk(layout));
     }
 
     /// The engine's mark (`fair_bioheaders_tools::room_mark`): the block
@@ -321,6 +331,31 @@ mod on {
                 LAST.set(Some(last));
             }
         }
+    }
+
+    /// The engine's other mark (`room_mark::TryGrow`): the block just taken,
+    /// at `at`, was asked for fallibly and had. It is no overrun: without it
+    /// the call fails with its error. It proves memory for what is live now
+    /// and no more, so once it has used up the room, whatever the call then
+    /// allocates infallibly is one.
+    pub(super) fn grown(at: usize, bytes: usize) {
+        let Some(last) = LAST.take() else {
+            return;
+        };
+        let Some(mut s) = SEGMENT.get() else {
+            return;
+        };
+        if last.ptr != at || last.size != bytes {
+            return;
+        }
+        let live = LIVE.get();
+        s.peak = last.peak.max(live);
+        s.crossing = last.crossing;
+        s.at = last.at;
+        s.excess = last.excess;
+        s.overran = last.overran;
+        s.ceiling = s.ceiling.max(live);
+        SEGMENT.set(Some(s));
     }
 
     /// A block given back to the system allocator.
@@ -366,9 +401,10 @@ mod on {
     /// A block reallocated. Grown: the new block taken before the old is
     /// given back (its peak, even when dlmalloc grows it in place). Shrunk:
     /// dlmalloc shrinks a block in place, so only the tail is given back.
-    pub(crate) fn reallocated(old: Layout, new: Layout) {
+    pub(crate) fn reallocated(old: Layout, new: Layout, ptr: *mut u8) {
         LAST.set(None);
         if new.size() > old.size() {
+            last_is(new, ptr);
             grow(chunk(new));
         }
         LIVE.set(LIVE.get().saturating_sub(chunk(old)));
@@ -382,7 +418,7 @@ mod on {
     /// reservation is measured too.
     pub(crate) fn enter(export: &'static str) {
         close();
-        fair_bioheaders_tools::room_mark::set_hook(marked);
+        fair_bioheaders_tools::room_mark::set_hooks(marked, grown);
         EXPORT.set(export);
         ROOM.set(NO_ROOM_YET);
         reserved(0, NO_ROOM_YET);
@@ -503,6 +539,111 @@ mod on {
     }
 }
 
+#[cfg(all(test, feature = "room-oracle"))]
+mod tests {
+    use super::*;
+    use std::alloc::Layout;
+
+    /// Take a block of `size` bytes at `at`, as the allocator's hooks do.
+    fn take(at: usize, size: usize) -> bool {
+        let layout = Layout::from_size_align(size, 1).unwrap();
+        let refused = refuse(layout);
+        if !refused {
+            taken(layout, std::ptr::without_provenance_mut(at));
+        }
+        refused
+    }
+
+    /// The overruns of an export call that runs `body` (given the hook the
+    /// engine's `TryGrow` calls) after a room of 1,000 bytes, by how much.
+    /// On its own thread: the oracle's counts are thread locals.
+    fn overruns(body: impl FnOnce(fn(usize, usize)) + Send + 'static) -> Vec<usize> {
+        let call = move || {
+            // The room's block, which only the module's allocator counts.
+            let layout = Layout::from_size_align(1_000, 1).unwrap();
+            let block = std::ptr::without_provenance_mut(1 << 20);
+            taken(layout, block);
+            enter("e");
+            let mut room = Vec::new();
+            try_room(&mut room, 1_000, "a room").unwrap();
+            given_back(layout, block);
+            body(on::grown);
+            leave();
+            drain().0.iter().map(on::Violation::excess).collect()
+        };
+        std::thread::spawn(call).join().unwrap()
+    }
+
+    /// What a call takes before it reserves anything had no room.
+    #[test]
+    fn a_block_before_the_first_reservation_is_an_overrun() {
+        let found = std::thread::spawn(|| {
+            enter("e");
+            assert!(!take(16, 100));
+            leave();
+            let (found, _) = drain();
+            found
+                .iter()
+                .map(|v| (v.what, v.excess()))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(found.join().unwrap(), [(on::NO_ROOM_YET, 112)]);
+    }
+
+    /// Spec 021 T042: a buffer had fallibly is its own room, and no more.
+    #[test]
+    fn a_marked_growth_is_its_own_room_and_no_more() {
+        assert_eq!(overruns(|_| assert!(!take(16, 900))), [0usize; 0]);
+        // Unmarked, past the room: an overrun (`chunk(5000)` is 5008).
+        assert_eq!(overruns(|_| assert!(!take(16, 5_000))), [4_008]);
+        // Marked, it is none.
+        assert_eq!(
+            overruns(|grown| {
+                take(16, 5_000);
+                grown(16, 5_000);
+            }),
+            [0usize; 0]
+        );
+        // It proves its own bytes only: the next infallible block has no room
+        // left, though the call reserved 1,000 bytes for it.
+        assert_eq!(
+            overruns(|grown| {
+                take(16, 5_000);
+                grown(16, 5_000);
+                take(8_192, 100);
+            }),
+            [112]
+        );
+        // A growth within the room takes from it and raises nothing.
+        assert_eq!(
+            overruns(|grown| {
+                take(16, 500);
+                grown(16, 500);
+                take(8_192, 900);
+            }),
+            [512 + 912 - 1_000]
+        );
+        // What overran before the growth stays recorded.
+        assert_eq!(
+            overruns(|grown| {
+                take(16, 1_500);
+                take(8_192, 5_000);
+                grown(8_192, 5_000);
+            }),
+            [1_504 - 1_000]
+        );
+        // A mark of another block than the last one taken does nothing.
+        assert_eq!(
+            overruns(|grown| {
+                take(16, 5_000);
+                grown(32, 5_000);
+                grown(16, 4_999);
+            }),
+            [4_008]
+        );
+    }
+}
+
 #[cfg(feature = "room-oracle")]
 #[cfg_attr(not(target_arch = "wasm32"), allow(unused_imports))]
 pub(crate) use on::{
@@ -520,7 +661,7 @@ mod off {
     #[inline(always)]
     pub(crate) fn given_back(_: Layout, _: *mut u8) {}
     #[inline(always)]
-    pub(crate) fn reallocated(_: Layout, _: Layout) {}
+    pub(crate) fn reallocated(_: Layout, _: Layout, _: *mut u8) {}
     #[inline(always)]
     pub(crate) fn refuse(_: Layout) -> bool {
         false
@@ -595,7 +736,7 @@ pub(crate) mod sys {
         }
         let q = unsafe { System.realloc(p, layout, new_size) };
         if !q.is_null() {
-            super::reallocated(layout, new);
+            super::reallocated(layout, new, q);
         }
         q
     }

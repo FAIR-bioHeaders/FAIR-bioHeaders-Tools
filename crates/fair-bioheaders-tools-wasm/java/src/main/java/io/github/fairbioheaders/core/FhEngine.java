@@ -46,7 +46,8 @@ public final class FhEngine implements AutoCloseable {
     /**
      * A chunked read, for inputs not held whole, in bounded memory (interface 0.10): the module
      * holds the header block (or a metadata file), never the sequence; memory that runs out is
-     * {@link FhException} code 4 (range), which finishes the stream, and the instance stays usable.
+     * {@link FhException} code 4 (range), which finishes the stream (but not a call refused
+     * before it began: README, Limits), and the instance stays usable.
      */
     public FhStream stream(int op, int container) {
         return new FhStream(core, core.checked("fh_stream_new", handle, op, container).handle(), op);

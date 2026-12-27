@@ -347,7 +347,8 @@ filed.
 - **FR-014**: A measuring oracle MUST check, in tests, that the reserved room is at least the peak
   allocation of the call, for every parity case and every sweep step, and MUST fail the build when
   it is not. The rooms the engine reserves itself count as room (marked by the engine
-  through a test-only hook), what a call allocates before its first reservation is measured, an
+  through a test-only hook), as does a buffer the engine grew fallibly, for its own bytes and
+  no more (marked likewise, *amended in PR-11*), what a call allocates before its first reservation is measured, an
   excess is recorded when it happens, and a probe that refuses
   each allocation past the proven room in turn tells an infallible block (a trap: a real miss)
   from a fallible one (`FH_E_RANGE`). Known violations are listed in a baseline that may only
@@ -500,7 +501,9 @@ filed.
 - **SC-002**: For every parity case and every sweep step, the measuring oracle finds the reserved
   room at least the measured peak (0 violations). Until PR-11 a violation may be listed in the
   baseline; by PR-11 the baseline has no entries at all, fallible ones included (each removed by
-  fixing the allocation or by a room that covers the buffer).
+  fixing the allocation, by a room that covers the buffer, or by marking a fallible growth as its
+  own room with a small room kept after it: research R-01 "Amended in PR-11"). The Node and Java
+  harnesses require the empty baseline from then on.
 - **SC-003**: The P12 review cases of rounds 1 to 4 (ledger option and entry room; a long ledger
   source name cloned per entry; `\u`-escaped delimiters and the later-call room; a long-source-text
   number in later calls) each have an oracle regression case (PR-02) that passes on the shared

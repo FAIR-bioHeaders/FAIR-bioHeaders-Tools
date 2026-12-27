@@ -34,6 +34,7 @@
 use crate::Container;
 use crate::engine::Engine;
 use crate::report::Diagnostic;
+use crate::room_mark::TryGrow;
 use crate::strip::{StripError, StripPump};
 use crate::value::{Number, Value};
 use std::io::{Read, Write};
@@ -197,10 +198,20 @@ fn room() -> bool {
     !crate::combine::room::RESERVED || crate::strip::reserve_and_release(ROOM)
 }
 
+/// [`room`] beside `buffer`, which just grew; without it the buffer is given
+/// back (the statistics fail), so the error has the memory it took.
+fn room_beside<T>(buffer: &mut Vec<T>) -> bool {
+    let had = room();
+    if !had {
+        *buffer = Vec::new();
+    }
+    had
+}
+
 /// Push `length` onto `list`, growing it fallibly (amortized doubling, as
 /// `Vec::push`), with [`ROOM`] still free after a growth.
 fn push_length(list: &mut Vec<u64>, length: u64) -> Result<(), Stop> {
-    if list.len() == list.capacity() && (list.try_reserve(1).is_err() || !room()) {
+    if list.len() == list.capacity() && (list.try_grow(1).is_err() || !room_beside(list)) {
         return Err(Stop::OutOfMemory);
     }
     list.push(length);
@@ -225,6 +236,9 @@ pub struct FastaStats {
     name: Vec<u8>,
     length: u64,
     contig: u64,
+    /// Memory ran out: the length lists are not whole, and every later call
+    /// says so again.
+    out_of_memory: bool,
 }
 
 impl Default for FastaStats {
@@ -254,7 +268,14 @@ impl FastaStats {
             name: Vec::with_capacity(NAME_BYTES),
             length: 0,
             contig: 0,
+            out_of_memory: false,
         }
+    }
+
+    /// Latch `result`'s out of memory.
+    fn latch<T>(&mut self, result: Result<T, Stop>) -> Result<T, Stop> {
+        self.out_of_memory |= matches!(result, Err(Stop::OutOfMemory));
+        result
     }
 
     fn close_contig(&mut self) -> Result<(), Stop> {
@@ -364,6 +385,14 @@ impl FastaStats {
     }
 
     fn push(&mut self, chunk: &[u8]) -> Result<(), Stop> {
+        if self.out_of_memory {
+            return Err(Stop::OutOfMemory);
+        }
+        let result = self.read(chunk);
+        self.latch(result)
+    }
+
+    fn read(&mut self, chunk: &[u8]) -> Result<(), Stop> {
         let size = chunk.len();
         let mut position = 0;
         while position < size {
@@ -434,7 +463,11 @@ impl FastaStats {
     }
 
     fn finish(&mut self) -> Result<VitalStats, Stop> {
-        self.close_record()?;
+        if self.out_of_memory {
+            return Err(Stop::OutOfMemory);
+        }
+        let closed = self.close_record();
+        self.latch(closed)?;
         if self.records == 0 {
             return Err(Stop::Data("the FASTA holds no '>' records".to_owned()));
         }
@@ -545,10 +578,10 @@ impl Write for Sink {
                 .saturating_mul(2)
                 .min(SINK_BYTES)
                 .max(needed);
-            if self
-                .held
-                .try_reserve_exact(target - self.held.len())
-                .is_err()
+            // With the working room still free after it, as for a length
+            // list: the growth may have taken the room reserved before.
+            if self.held.try_grow_exact(target - self.held.len()).is_err()
+                || !room_beside(&mut self.held)
             {
                 self.out_of_memory = true;
                 return Err(sink_stopped());

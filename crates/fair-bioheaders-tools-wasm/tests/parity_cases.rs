@@ -1624,7 +1624,7 @@ fn wasm_parity_cases() {
     .enumerate()
     {
         // A successful engine_new's result is the engine's info.
-        let (rc, json) = outcome(api::engine_new(options.as_bytes()).map(|e| api::info(&e)));
+        let (rc, json) = outcome(api::engine_new(options.as_bytes()).and_then(|e| api::info(&e)));
         let case = json!({"id": format!("engine/{i}"), "options": options});
         cases.emit("engine_new", case, rc, json, None);
     }
@@ -1636,7 +1636,7 @@ fn wasm_parity_cases() {
             Some(text) => text.to_owned(),
             None => case["options"].to_string(),
         };
-        let (rc, json) = outcome(api::engine_new(options.as_bytes()).map(|e| api::info(&e)));
+        let (rc, json) = outcome(api::engine_new(options.as_bytes()).and_then(|e| api::info(&e)));
         let id = format!("engine/table/{}", case["name"].as_str().unwrap());
         let case = json!({"id": id, "options": options});
         cases.emit("engine_new", case, rc, json, None);

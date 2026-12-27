@@ -279,32 +279,26 @@ const NO_ROOM: u32 = u32::MAX;
 static NO_ROOM_JSON: &[u8] = br#"{"error":"range","code":4,"message":"memory ran out before the call began; free results, streams or inputs, or use a host with more memory"}"#;
 const _: () = assert!(rc::RANGE == 4);
 
-/// [`begin`], and room for the call's first small blocks (specs/021: every
-/// call but those PR-11 moves).
-fn begin_in_room(export: &'static str) -> bool {
-    if !begin(export) {
-        return false;
-    }
-    let room = api::begin_call();
-    if !room {
-        oracle::leave();
-    }
-    room
-}
-
 /// Begin a call that returns a result: false when it must return
 /// [`NO_ROOM`] at once, having touched nothing (its handles stay usable, and
 /// the call may be made again once memory is free). An earlier call spent the
 /// emergency block and memory is too full to take it back, so any small
 /// allocation of this one could meet full memory and trap (specs/021 T088).
+///
+/// Room for the call's first small blocks is reserved here too
+/// ([`api::begin_call`]): `NO_ROOM` as well when it cannot be had.
 fn begin(export: &'static str) -> bool {
     // Before the export's first segment opens: a block taken back is not
     // the call's.
-    let held = emergency_block_held();
-    if held {
-        oracle::enter(export);
+    if !emergency_block_held() {
+        return false;
     }
-    held
+    oracle::enter(export);
+    let room = api::begin_call();
+    if !room {
+        oracle::leave();
+    }
+    room
 }
 
 fn json_only(result: Result<String, Failure>) -> u32 {
@@ -477,7 +471,7 @@ pub extern "C" fn fh_result_free(r: u32) {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_new(p: *const u8, n: usize) -> u32 {
-    if !begin_in_room("fh_engine_new") {
+    if !begin("fh_engine_new") {
         return NO_ROOM;
     }
     let result = unsafe { bytes(p, n) }
@@ -506,7 +500,7 @@ pub extern "C" fn fh_engine_info(e: u32) -> u32 {
     if !begin("fh_engine_info") {
         return NO_ROOM;
     }
-    json_only(engine(e).map(|engine| api::info(&engine)))
+    json_only(engine(e).and_then(|engine| api::info(&engine)))
 }
 
 // --------------------------------------------------------------- verify
@@ -518,7 +512,7 @@ pub extern "C" fn fh_engine_info(e: u32) -> u32 {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_verify_bytes(e: u32, op: i32, c: i32, p: *const u8, n: usize) -> u32 {
-    if !begin_in_room("fh_verify_bytes") {
+    if !begin("fh_verify_bytes") {
         return NO_ROOM;
     }
     json_only(
@@ -531,7 +525,7 @@ pub unsafe extern "C" fn fh_verify_bytes(e: u32, op: i32, c: i32, p: *const u8, 
 /// out is `FH_E_RANGE` and finishes the stream.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_stream_new(e: u32, op: i32, c: i32) -> u32 {
-    if !begin_in_room("fh_stream_new") {
+    if !begin("fh_stream_new") {
         return NO_ROOM;
     }
     let result = engine(e)
@@ -564,7 +558,7 @@ fn take_stream(s: u32) -> Result<Box<Verifier>, Failure> {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_stream_feed(s: u32, p: *const u8, n: usize) -> u32 {
-    if !begin_in_room("fh_stream_feed") {
+    if !begin("fh_stream_feed") {
         return NO_ROOM;
     }
     let result = take_stream(s).and_then(|mut stream| {
@@ -582,7 +576,7 @@ pub unsafe extern "C" fn fh_stream_feed(s: u32, p: *const u8, n: usize) -> u32 {
 /// (later calls are `FH_E_STATE`) but must still be freed.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_stream_finish(s: u32) -> u32 {
-    if !begin_in_room("fh_stream_finish") {
+    if !begin("fh_stream_finish") {
         return NO_ROOM;
     }
     json_only(take_stream(s).and_then(|stream| api::stream_finish(*stream)))
@@ -640,7 +634,7 @@ pub unsafe extern "C" fn fh_gff3_header_report(
     g_p: *const u8,
     g_n: usize,
 ) -> u32 {
-    if !begin_in_room("fh_gff3_header_report") {
+    if !begin("fh_gff3_header_report") {
         return NO_ROOM;
     }
     let result = (|| {
@@ -687,7 +681,7 @@ pub unsafe extern "C" fn fh_container_for_name(p: *const u8, n: usize) -> i32 {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_strip_bytes(e: u32, c: i32, p: *const u8, n: usize) -> u32 {
-    if !begin_in_room("fh_strip_bytes") {
+    if !begin("fh_strip_bytes") {
         return NO_ROOM;
     }
     let result = engine(e)
@@ -701,7 +695,7 @@ pub unsafe extern "C" fn fh_strip_bytes(e: u32, c: i32, p: *const u8, n: usize) 
 /// Start a chunked strip; the stream is `fh_result_handle` of the result.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_strip_stream_new(e: u32, c: i32) -> u32 {
-    if !begin_in_room("fh_strip_stream_new") {
+    if !begin("fh_strip_stream_new") {
         return NO_ROOM;
     }
     let result = engine(e)
@@ -739,7 +733,7 @@ fn take_strip_stream(s: u32) -> Result<Box<api::StripStream>, Failure> {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_strip_stream_feed(s: u32, p: *const u8, n: usize) -> u32 {
-    if !begin_in_room("fh_strip_stream_feed") {
+    if !begin("fh_strip_stream_feed") {
         return NO_ROOM;
     }
     let result = take_strip_stream(s).and_then(|mut stream| {
@@ -758,7 +752,7 @@ pub unsafe extern "C" fn fh_strip_stream_feed(s: u32, p: *const u8, n: usize) ->
 /// freed (`fh_stream_free`).
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_strip_stream_finish(s: u32) -> u32 {
-    if !begin_in_room("fh_strip_stream_finish") {
+    if !begin("fh_strip_stream_finish") {
         return NO_ROOM;
     }
     let result = take_strip_stream(s).and_then(|stream| api::strip_stream_finish(*stream));
@@ -779,28 +773,8 @@ pub unsafe extern "C" fn fh_seqcol_bytes(e: u32, p: *const u8, n: usize) -> u32 
     }
     json_only(engine(e).and_then(|engine| {
         let input = unsafe { bytes(p, n) }?;
-        start_room()?;
         api::seqcol_bytes(&engine, input)
     }))
-}
-
-/// Working room a whole-input SeqCol reserves and releases before it starts
-/// (review of #315): its collection is allocated fallibly, but its first
-/// small allocations are not, so with almost nothing left beside the input
-/// the call is `FH_E_RANGE` rather than a trap.
-const START_ROOM: usize = 256 << 10;
-
-fn start_room() -> Result<(), Failure> {
-    let mut room = Vec::<u8>::new();
-    oracle::try_room(&mut room, START_ROOM, "start").map_err(|_| {
-        Failure::new(
-            rc::RANGE,
-            format!(
-                "memory ran out reserving room to start ({START_ROOM} bytes); use a host with \
-                 more memory"
-            ),
-        )
-    })
 }
 
 /// Start a chunked SeqCol; the stream is `fh_result_handle` of the result.
@@ -861,9 +835,9 @@ pub unsafe extern "C" fn fh_seqcol_stream_feed(s: u32, p: *const u8, n: usize) -
 /// finished but must still be freed (`fh_stream_free`).
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_seqcol_stream_finish(s: u32) -> u32 {
-    // Not `begin`: with the block spent this call still gives its result, and
-    // checks the block itself before the document (`api::computed_json`'s caller).
-    oracle::enter("fh_seqcol_stream_finish");
+    if !begin("fh_seqcol_stream_finish") {
+        return NO_ROOM;
+    }
     json_only(take_seqcol_stream(s).and_then(|stream| api::seqcol_stream_finish(*stream)))
 }
 
@@ -967,7 +941,7 @@ pub unsafe extern "C" fn fh_combine_bytes(
     seq_p: *const u8,
     seq_n: usize,
 ) -> u32 {
-    if !begin_in_room("fh_combine_bytes") {
+    if !begin("fh_combine_bytes") {
         return NO_ROOM;
     }
     let result = (|| {
@@ -998,7 +972,7 @@ pub unsafe extern "C" fn fh_combine_stream_new(
     meta_n: usize,
     seq_c: i32,
 ) -> u32 {
-    if !begin_in_room("fh_combine_stream_new") {
+    if !begin("fh_combine_stream_new") {
         return NO_ROOM;
     }
     let result = (|| {
@@ -1051,7 +1025,7 @@ fn put_combine_stream(s: u32, stream: Box<api::CombineStream>) {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_combine_stream_hash(s: u32, p: *const u8, n: usize) -> u32 {
-    if !begin_in_room("fh_combine_stream_hash") {
+    if !begin("fh_combine_stream_hash") {
         return NO_ROOM;
     }
     let result = take_combine_stream(s, api::CombineCall::Hash).and_then(|mut stream| {
@@ -1069,7 +1043,7 @@ pub unsafe extern "C" fn fh_combine_stream_hash(s: u32, p: *const u8, n: usize) 
 /// computed and the stamped header validated; pass 2 follows.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_combine_stream_hash_end(s: u32) -> u32 {
-    if !begin_in_room("fh_combine_stream_hash_end") {
+    if !begin("fh_combine_stream_hash_end") {
         return NO_ROOM;
     }
     let result = take_combine_stream(s, api::CombineCall::HashEnd).and_then(|mut stream| {
@@ -1091,7 +1065,7 @@ pub extern "C" fn fh_combine_stream_hash_end(s: u32) -> u32 {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_combine_stream_write(s: u32, p: *const u8, n: usize) -> u32 {
-    if !begin_in_room("fh_combine_stream_write") {
+    if !begin("fh_combine_stream_write") {
         return NO_ROOM;
     }
     let result = take_combine_stream(s, api::CombineCall::Write).and_then(|mut stream| {
@@ -1111,7 +1085,7 @@ pub unsafe extern "C" fn fh_combine_stream_write(s: u32, p: *const u8, n: usize)
 /// freed (`fh_stream_free`).
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_combine_stream_finish(s: u32) -> u32 {
-    if !begin_in_room("fh_combine_stream_finish") {
+    if !begin("fh_combine_stream_finish") {
         return NO_ROOM;
     }
     let result = take_combine_stream(s, api::CombineCall::Finish)
@@ -1135,7 +1109,7 @@ pub unsafe extern "C" fn fh_convert_bytes(
     n: usize,
     to_c: i32,
 ) -> u32 {
-    if !begin_in_room("fh_convert_bytes") {
+    if !begin("fh_convert_bytes") {
         return NO_ROOM;
     }
     let result = engine(e)
@@ -1151,7 +1125,7 @@ pub unsafe extern "C" fn fh_convert_bytes(
 /// is `fh_result_handle` of the result.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_convert_stream_new(e: u32, from_c: i32, to_c: i32) -> u32 {
-    if !begin_in_room("fh_convert_stream_new") {
+    if !begin("fh_convert_stream_new") {
         return NO_ROOM;
     }
     let result = engine(e)
@@ -1189,7 +1163,7 @@ fn take_convert_stream(s: u32) -> Result<Box<api::ConvertStream>, Failure> {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_convert_stream_feed(s: u32, p: *const u8, n: usize) -> u32 {
-    if !begin_in_room("fh_convert_stream_feed") {
+    if !begin("fh_convert_stream_feed") {
         return NO_ROOM;
     }
     let result = take_convert_stream(s).and_then(|mut stream| {
@@ -1209,7 +1183,7 @@ pub unsafe extern "C" fn fh_convert_stream_feed(s: u32, p: *const u8, n: usize) 
 /// freed (`fh_stream_free`).
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_convert_stream_finish(s: u32) -> u32 {
-    if !begin_in_room("fh_convert_stream_finish") {
+    if !begin("fh_convert_stream_finish") {
         return NO_ROOM;
     }
     let result = take_convert_stream(s).and_then(|stream| api::convert_stream_finish(*stream));
@@ -1237,7 +1211,7 @@ pub unsafe extern "C" fn fh_migrate_bytes(
     opts_p: *const u8,
     opts_n: usize,
 ) -> u32 {
-    if !begin_in_room("fh_migrate_bytes") {
+    if !begin("fh_migrate_bytes") {
         return NO_ROOM;
     }
     let result = (|| {
@@ -1262,7 +1236,7 @@ pub unsafe extern "C" fn fh_migrate_stream_new(
     opts_p: *const u8,
     opts_n: usize,
 ) -> u32 {
-    if !begin_in_room("fh_migrate_stream_new") {
+    if !begin("fh_migrate_stream_new") {
         return NO_ROOM;
     }
     let result = (|| {
@@ -1311,7 +1285,7 @@ fn put_migrate_stream(s: u32, stream: Box<api::MigrateStream>) {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_migrate_stream_hash(s: u32, p: *const u8, n: usize) -> u32 {
-    if !begin_in_room("fh_migrate_stream_hash") {
+    if !begin("fh_migrate_stream_hash") {
         return NO_ROOM;
     }
     let result = take_migrate_stream(s, api::MigrateCall::Hash).and_then(|mut stream| {
@@ -1331,7 +1305,7 @@ pub unsafe extern "C" fn fh_migrate_stream_hash(s: u32, p: *const u8, n: usize) 
 /// `fh_migrate_stream_finish` returns the document again).
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_migrate_stream_hash_end(s: u32) -> u32 {
-    if !begin_in_room("fh_migrate_stream_hash_end") {
+    if !begin("fh_migrate_stream_hash_end") {
         return NO_ROOM;
     }
     let result = take_migrate_stream(s, api::MigrateCall::HashEnd).and_then(|mut stream| {
@@ -1354,7 +1328,7 @@ pub extern "C" fn fh_migrate_stream_hash_end(s: u32) -> u32 {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_migrate_stream_write(s: u32, p: *const u8, n: usize) -> u32 {
-    if !begin_in_room("fh_migrate_stream_write") {
+    if !begin("fh_migrate_stream_write") {
         return NO_ROOM;
     }
     let result = take_migrate_stream(s, api::MigrateCall::Write).and_then(|mut stream| {
@@ -1375,7 +1349,7 @@ pub unsafe extern "C" fn fh_migrate_stream_write(s: u32, p: *const u8, n: usize)
 /// still be freed (`fh_stream_free`).
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_migrate_stream_finish(s: u32) -> u32 {
-    if !begin_in_room("fh_migrate_stream_finish") {
+    if !begin("fh_migrate_stream_finish") {
         return NO_ROOM;
     }
     let result = take_migrate_stream(s, api::MigrateCall::Finish)
@@ -1399,7 +1373,7 @@ pub unsafe extern "C" fn fh_migrate_ledger_merge(
     entry_p: *const u8,
     entry_n: usize,
 ) -> u32 {
-    if !begin_in_room("fh_migrate_ledger_merge") {
+    if !begin("fh_migrate_ledger_merge") {
         return NO_ROOM;
     }
     let result = (|| {
@@ -1463,7 +1437,7 @@ impl<'a> api::Parents<'a> for Descriptors<'a> {
 /// little-endian u32; `d_n` a multiple of 20, `(0, 0)` for no parents) and
 /// `flags` 0 or 1 (`FH_PL_REQUIRE_ALL`). Every buffer is the host's and is
 /// only read during the call. The JSON is the parent-link document
-/// (`api::parentlinks_document`). Memory that runs out is `FH_E_RANGE`.
+/// (`ParentLinksDocument`). Memory that runs out is `FH_E_RANGE`.
 ///
 /// # Safety
 /// `(t_p, t_n)`, `(d_p, d_n)` and every buffer the table names must be
@@ -1568,7 +1542,7 @@ impl<'a> api::Predecessors<'a> for PredecessorTable {
 /// `d_n` a multiple of 8, `(0, 0)` for none), `contract` 0
 /// (`FH_FHGM_NATIVE`) or 1 (`FH_FHGM_DRAFT`) and `flags` 0 or 1
 /// (`FH_FHGM_ENABLED`), plus optional flag 4 for D4 evidence. Every buffer is the host's and is only read during
-/// the call. The JSON is the FHGM document (`api::fhgm_document`). Memory
+/// the call. The JSON is the FHGM document (`FhgmDocument`). Memory
 /// that runs out is `FH_E_RANGE`.
 ///
 /// # Safety
@@ -1672,6 +1646,19 @@ pub extern "C" fn fh_test_room_report() -> u32 {
         out.push_str(&format!("{{\"dropped\":{dropped}}}\n"));
     }
     json_only(Ok(out))
+}
+
+/// Test only (`room-oracle`): a call that takes an infallible block of `n`
+/// bytes with no room for it, so that the tests know the oracle sees one: an
+/// overrun, and a trap under the probe.
+#[cfg(feature = "room-oracle")]
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_test_room_overrun(n: usize) -> u32 {
+    if !begin("fh_test_room_overrun") {
+        return NO_ROOM;
+    }
+    let block = std::hint::black_box(vec![1u8; n]);
+    json_only(Ok(block.len().to_string()))
 }
 
 /// Test only (`room-oracle`): set the probe. With `k >= 0` the module

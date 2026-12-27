@@ -768,7 +768,8 @@ export class Engine {
    * A chunked read, for inputs not held whole. Its memory is bounded
    * (interface 0.10): the module holds the header block (or a metadata
    * file), never the sequence; memory that runs out is `FhError` 4 (range),
-   * which finishes the stream, and the instance stays usable.
+   * which finishes the stream (but not when the call was refused before it
+   * began: README, Limits), and the instance stays usable.
    */
   stream(opts) {
     const { op, container } = options(opts, "stream");
@@ -943,7 +944,8 @@ export class Engine {
    * file of any size (past 4 GiB too) can be read. Each feed runs
    * synchronously until its whole chunk is read: feed modest chunks (64 KiB
    * to a few MiB). Memory that runs out is `FhError` 4 (range): the stream
-   * is then finished (later calls `FhError` 5) and the instance usable.
+   * is then finished (later calls `FhError` 5; but not when the call was
+   * refused before it began: README, Limits) and the instance usable.
    */
   vitalStatsStream() {
     const out = this.#ops.result(() => this.#ops.x.fh_vital_stats_stream_new(this.handle));
@@ -1539,7 +1541,8 @@ export class VitalStatsStream {
  * the output). Calls out of order (`write` before `endHash`, `hash` after
  * it) are `FhError` 5. A chunk that is not bytes (null, a string, a
  * number, a detached buffer) is `FhError` 3, before the module is entered.
- * A call failure (`FhError` 4 when memory runs out) finishes the stream:
+ * A call failure (`FhError` 4 when memory runs out) finishes the stream
+ * (but not a call refused before it began: README, Limits):
  * later calls are `FhError` 5, after `free()` `FhError` 2; `free()` twice
  * is harmless. A chunk that cannot be copied into the module (`FhError` 4)
  * leaves the stream as it was.
@@ -1733,7 +1736,8 @@ function migrateOptions(opts, where) {
  * Calls out of order (`write` before `endHash`, `hash` after it, `write`
  * after "done") are `FhError` 5. A chunk that is not bytes is `FhError` 3,
  * before the module is entered. A call failure (`FhError` 4 when memory
- * runs out) finishes the stream: later calls are `FhError` 5, after
+ * runs out) finishes the stream (but not a call refused before it began:
+ * README, Limits): later calls are `FhError` 5, after
  * `free()` `FhError` 2; `free()` twice is harmless.
  */
 export class MigrateStream {

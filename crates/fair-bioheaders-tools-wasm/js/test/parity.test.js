@@ -17,7 +17,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { FhCore, FhError } from "../index.js";
-import { ORACLE, check as oracleCheck, checkProbe, oracleCore, probeCrossings, setProbe, shouldProbe, violations } from "./room-oracle.js";
+import { ORACLE, check as oracleCheck, checkProbe, crossings, oracleCore, probeCrossings, setProbe, shouldProbe, violations } from "./room-oracle.js";
 
 // The most one strip stream feed may release: 1 MiB budget + one input step (Stripper::MAX_STEP_OUTPUT).
 const FEED_BOUND = 2 ** 20 + 1032 * 1024 + 64 * 1024;
@@ -399,8 +399,9 @@ test("Wasm == native over every parity case", { skip: !MODULE || !CASES }, () =>
 
 // The room oracle over every parity case (specs/021 R-01, SC-002): the
 // cases replayed on the `room-oracle` build (FH_WASM_ORACLE_MODULE), the
-// same bytes required, and after each case no room overrun outside the
-// baseline (`room-oracle.js`).
+// same bytes required, after each case no room overrun, and for some cases of
+// each call every block past the proven room refused in turn: never a trap
+// (`room-oracle.js`).
 test("the room oracle over every parity case", { skip: !ORACLE || !CASES }, () => {
   const t0 = performance.now();
   const core = oracleCore();
@@ -428,8 +429,8 @@ test("the room oracle over every parity case", { skip: !ORACLE || !CASES }, () =
     const found = oracleCheck(core, `parity case ${c.id}`);
     overruns += found.length;
     if (found.length > 0) overran += 1;
-    if (found.length > 0 && shouldProbe(found)) {
-      // Which crossings were infallible: each replayed on a fresh instance
+    if (shouldProbe(c.call, crossings(core).n)) {
+      // Whether each block past the proven room can fail: replayed on a fresh instance
       // with memory ending there (the engine made first, outside the probe,
       // as in the run above).
       const result = probeCrossings((k) => {
@@ -454,6 +455,7 @@ test("the room oracle over every parity case", { skip: !ORACLE || !CASES }, () =
       checkProbe(found, result, `parity case ${c.id}`);
     }
   }
-  console.log(`room oracle: ${lines.length} parity cases, ${overruns} baseline overruns in ${overran} cases (${probed} of them probed: the budget of room-oracle.js shouldProbe), ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+  console.log(`room oracle: ${lines.length} parity cases, ${overruns} baseline overruns in ${overran} cases ; ${probed} cases probed (the budget of room-oracle.js shouldProbe), ${((performance.now() - t0) / 1000).toFixed(1)} s`);
   assert.deepEqual(differ.slice(0, 50), [], `${differ.length} cases differ on the oracle build`);
+  assert.ok(only !== null || probed > 100, `only ${probed} cases probed`);
 });

@@ -77,6 +77,7 @@ use crate::Container;
 use crate::diagnostics::Code;
 use crate::engine::{Engine, LimitKind};
 use crate::report::Diagnostic;
+use crate::room_mark::TryGrow;
 use crate::strip::StripError;
 use data_encoding::BASE64URL_NOPAD;
 use sha2::{Digest, Sha512};
@@ -459,6 +460,8 @@ pub struct SeqColDigester {
     /// The last character was CR (a lone CR if the next is not LF).
     after_cr: bool,
     lone_cr: bool,
+    /// Whether the name or the collection took memory in this feed.
+    grew: bool,
 }
 
 impl Default for SeqColDigester {
@@ -491,6 +494,7 @@ impl SeqColDigester {
             pending: None,
             partial: [0; 4],
             partial_len: 0,
+            grew: false,
             partial_need: 0,
             failed: None,
             held: DOCUMENT_BYTES,
@@ -571,7 +575,18 @@ impl SeqColDigester {
     }
 
     /// Feed the next bytes. After an error every call returns it again.
-    pub fn feed(&mut self, mut data: &[u8]) -> Result<(), SeqColError> {
+    pub fn feed(&mut self, data: &[u8]) -> Result<(), SeqColError> {
+        self.grew = false;
+        self.read(data)?;
+        // What the collection took may have been all that was left. A feed
+        // that took nothing (sequence only) leaves it as it was.
+        if self.grew && !crate::strip::small_room() {
+            return self.out_of_memory();
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, mut data: &[u8]) -> Result<(), SeqColError> {
         if let Some(error) = &self.failed {
             return Err(error.clone());
         }
@@ -730,11 +745,8 @@ impl SeqColDigester {
             if peak > self.max_held {
                 return self.over();
             }
-            if self
-                .name
-                .try_reserve_exact(target - self.name.len())
-                .is_err()
-            {
+            self.grew = true;
+            if self.name.try_grow_exact(target - self.name.len()).is_err() {
                 return self.out_of_memory();
             }
         }
@@ -758,13 +770,14 @@ impl SeqColDigester {
         if !self.in_record {
             return Ok(());
         }
+        self.grew = true;
         let c = &mut self.collection;
         let mut sequence = String::new();
         if fault::fails_at(c.names.len() + 1)
-            || c.names.try_reserve(1).is_err()
-            || c.lengths.try_reserve(1).is_err()
-            || c.sequences.try_reserve(1).is_err()
-            || sequence.try_reserve_exact(35).is_err()
+            || c.names.try_grow(1).is_err()
+            || c.lengths.try_grow(1).is_err()
+            || c.sequences.try_grow(1).is_err()
+            || sequence.try_grow_exact(35).is_err()
         {
             return self.out_of_memory();
         }
@@ -797,8 +810,8 @@ impl SeqColDigester {
             // Fallible too: the last record may have taken the last free
             // memory (review of #327).
             let mut warning = String::new();
-            if self.collection.warnings.try_reserve(1).is_err()
-                || warning.try_reserve_exact(LONE_CR.len()).is_err()
+            if self.collection.warnings.try_grow(1).is_err()
+                || warning.try_grow_exact(LONE_CR.len()).is_err()
             {
                 self.out_of_memory()?;
             }

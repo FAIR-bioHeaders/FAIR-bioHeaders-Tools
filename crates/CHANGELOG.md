@@ -7,6 +7,24 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **A chunked SeqCol in the Wasm module returns `FH_E_RANGE` when memory runs
+  out holding the FHR header** (specs/021 PR-11). Its buffer grew infallibly,
+  so a gzip input with a long header line could trap.
+- **Asking the Wasm module for a genome name's container allocates nothing**
+  (specs/021 PR-11). A name whose extension is over 4 KiB trapped with memory
+  full.
+- **Every call of the Wasm module begins by reserving a little over 4 KiB**
+  (specs/021 PR-11), and one that cannot have it is refused at once with
+  `FH_E_RANGE` ("memory ran out before the call began"), having touched
+  nothing: the same call on the same stream works once memory is free. A
+  chunked SeqCol's feed can now answer so too; until now it left running out
+  of memory to `finish`. With almost no memory free such a call could trap.
+  The buffers that hold a header, a name or a GFF3 version line also leave 8
+  KiB free after they grow, a chunked SeqCol needs 256 KiB free when it is
+  made, and the engine's info about 20 KiB. The parent-link, FHGM,
+  SeqCol and vitalStats documents and the engine's info are written with the
+  shared binding layer: the same bytes, but the message for a SeqCol document
+  that does not fit in memory changed.
 - **The Wasm module writes its reports, header reports and its combine,
   convert and strip results with the shared binding layer** (specs/021
   PR-10). The documents are the same bytes. Each of these calls now

@@ -372,57 +372,75 @@ impl FhgmReport {
 
     /// The report block, one line per layer (the reference's `lines()`).
     pub fn lines(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let Ok(()) = self.each_line(|line| {
+            out.push(line.to_string());
+            Ok::<(), std::convert::Infallible>(())
+        });
+        out
+    }
+
+    /// [`FhgmReport::lines`], each given to `put` before it is built, so
+    /// that a line can be written in pieces.
+    pub(crate) fn each_line<E>(
+        &self,
+        mut put: impl FnMut(&dyn std::fmt::Display) -> Result<(), E>,
+    ) -> Result<(), E> {
         let label = &self.label;
-        let records = self
-            .records
-            .map_or_else(|| "unread".to_owned(), |n| n.to_string());
-        let mut out = vec![
-            format!(
-                "{label}: model result: {}{}",
-                self.model.as_str(),
-                match &self.reason {
-                    Some(reason) if !reason.is_empty() =>
-                        format!(" ({}): {reason}", self.rule.as_deref().unwrap_or("None")),
-                    _ => String::new(),
-                }
-            ),
-            format!("{label}: released FHGFF3 header: {}", self.header.as_str()),
-            format!("{label}: file checksum: {}", self.checksum.as_str()),
-            format!(
-                "{label}: GFF3 feature syntax/biology: {} - {}",
-                self.feature.as_str(),
-                self.feature_reason
-            ),
-            format!(
-                "{label}: base: {}{}",
-                self.base.as_deref().unwrap_or("not selected"),
-                self.base_sha256
-                    .as_ref()
-                    .map(|s| format!(" (sha256 {s})"))
-                    .unwrap_or_default()
-            ),
-            format!(
-                "{label}: records: {records}; prior snapshots supplied: {}",
-                self.history
-            ),
-        ];
+        let model = self.model.as_str();
+        match &self.reason {
+            Some(reason) if !reason.is_empty() => {
+                let rule = self.rule.as_deref().unwrap_or("None");
+                put(&format_args!(
+                    "{label}: model result: {model} ({rule}): {reason}"
+                ))?;
+            }
+            _ => put(&format_args!("{label}: model result: {model}"))?,
+        }
+        put(&format_args!(
+            "{label}: released FHGFF3 header: {}",
+            self.header.as_str()
+        ))?;
+        put(&format_args!(
+            "{label}: file checksum: {}",
+            self.checksum.as_str()
+        ))?;
+        put(&format_args!(
+            "{label}: GFF3 feature syntax/biology: {} - {}",
+            self.feature.as_str(),
+            self.feature_reason
+        ))?;
+        let base = self.base.as_deref().unwrap_or("not selected");
+        match &self.base_sha256 {
+            Some(sha256) => put(&format_args!("{label}: base: {base} (sha256 {sha256})"))?,
+            None => put(&format_args!("{label}: base: {base}"))?,
+        }
+        let history = self.history;
+        match self.records {
+            Some(records) => put(&format_args!(
+                "{label}: records: {records}; prior snapshots supplied: {history}"
+            ))?,
+            None => put(&format_args!(
+                "{label}: records: unread; prior snapshots supplied: {history}"
+            ))?,
+        }
         for pointer in &self.pointers {
-            out.push(format!(
+            put(&format_args!(
                 "{label}: model {} predecessor is {}: {}",
-                yaml::py_repr(&pointer.model_id),
+                yaml::PyRepr(&pointer.model_id),
                 pointer.verdict,
                 pointer.detail
-            ));
+            ))?;
         }
         if !self.pointers.is_empty() {
-            out.push(format!(
+            put(&format_args!(
                 "{label}: a resolvable pointer identifies a predecessor record; it never asserts curator acceptance"
-            ));
+            ))?;
         }
         if let Some(disclosure) = &self.disclosure {
-            out.push(format!("{label}: {disclosure}"));
+            put(&format_args!("{label}: {disclosure}"))?;
         }
-        out
+        Ok(())
     }
 
     /// The report block as one string.
