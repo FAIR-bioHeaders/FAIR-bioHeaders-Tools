@@ -131,7 +131,7 @@
         "chicory": 35754256
       },
       "fix_in": "PR-11",
-      "cause": "Buffers allocated with no room reserved (largest overrun at a block of 64 bytes). Evidence: 30 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 33,651,056 bytes (the Java memory tests, whose inputs are the largest)."
+      "cause": "Buffers allocated with no room reserved (largest overrun at a block of 64 bytes). Evidence: 30 parity calls probed: none traps when memory ends at a crossing, but a run with a larger probe budget found a real miss, on main too: limit-order/large/gzip/seqcol-stream/65536 traps at a block of 8,140 bytes (crossings 12 and 13 of 58); PR-11 must cover it. The JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 33,651,056 bytes (the Java memory tests, whose inputs are the largest)."
     },
     {
       "export": "fh_seqcol_stream_finish",
