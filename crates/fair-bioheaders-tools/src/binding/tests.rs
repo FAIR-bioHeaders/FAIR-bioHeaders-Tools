@@ -264,6 +264,434 @@ fn report_family_documents() {
     }
 }
 
+/// T040: the documents of SeqCol, vitalStats, parent links and FHGM, each
+/// key in order against a document written out here.
+#[test]
+fn computed_family_documents() {
+    use super::computed::{FhgmDocument, ParentLinksDocument, SeqColDocument, VitalStatsDocument};
+    use super::results::ReportDocument;
+    use crate::fhgm::{
+        ChecksumVerdict, FhgmError, FhgmReport, Pointer, RuleEvidence, SnapshotEvidence, Verdict,
+    };
+    use crate::header_report::ReferenceParent;
+    use crate::parentlink::{
+        Claim, ClaimVerdict, NotCheckedReason, ParentDisposition, ParentLinkReport,
+        ParentLinkStatus, ParentRow,
+    };
+    use crate::seqcol::{SeqCol, SeqColError};
+    use crate::vitalstats::{VitalStats, VitalStatsError};
+    use serde_json::json;
+    let is = |what: &str, doc: &dyn Fn(KeyStyle) -> String, content: &[&str], expected: &Json| {
+        assert_eq!(doc(KeyStyle::Snake), expected.to_string(), "{what}");
+        let camel = recased_around(expected, content);
+        assert_eq!(doc(KeyStyle::Camel), camel.to_string(), "{what}");
+    };
+    let engine = engine();
+    let bad = engine
+        .verify_bytes(Operation::Verify, Container::Fasta, b";~a: [\n>s\nA\n")
+        .unwrap();
+    let d = &bad.diagnostics[0];
+    let why = tree(&super::results::DiagnosticDocument(d));
+
+    // SeqCol.
+    let collection = SeqCol {
+        names: vec!["a\"b".into(), "\u{1}".into()],
+        lengths: vec![0, u64::MAX],
+        sequences: vec!["SQ.x".into(), "SQ.y".into()],
+        warnings: vec!["w".into()],
+    };
+    let level1 = collection.level1();
+    let empty = json!({"status": "", "digest": null, "level1": null, "names": [], "lengths": [],
+        "sequences": [], "warnings": [], "message": null, "diagnostic": null});
+    let computed = json!({"status": "computed", "digest": level1.digest(),
+        "level1": {"names": level1.names, "lengths": level1.lengths,
+            "sequences": level1.sequences},
+        "names": ["a\"b", "\u{1}"], "lengths": [0, u64::MAX], "sequences": ["SQ.x", "SQ.y"],
+        "warnings": ["w"], "message": null, "diagnostic": null});
+    let with = |base: &Json, changes: &[(&str, Json)]| {
+        let mut out = base.clone();
+        for (key, value) in changes {
+            assert!(out.get(*key).is_some(), "{key}");
+            out[*key] = value.clone();
+        }
+        out
+    };
+    let rejected = with(
+        &empty,
+        &[("status", json!("rejected")), ("diagnostic", why.clone())],
+    );
+    for (result, expected) in [
+        (Ok(collection), computed),
+        (
+            Err(SeqColError::Data("m".into())),
+            with(
+                &empty,
+                &[("status", json!("not-utf8")), ("message", json!("m"))],
+            ),
+        ),
+        (
+            Err(SeqColError::Framing(Box::new(d.clone()))),
+            rejected.clone(),
+        ),
+        (Err(SeqColError::Limit(Box::new(d.clone()))), rejected),
+    ] {
+        let doc = SeqColDocument::new(&result).unwrap();
+        is("SeqCol", &|style| text(&doc, style), &[], &expected);
+    }
+    for failed in [
+        SeqColError::OutOfMemory("m".into()),
+        SeqColError::Engine(EngineError::Cancelled),
+    ] {
+        assert!(SeqColDocument::new(&Err(failed)).is_err());
+    }
+
+    // vitalStats.
+    let stats = |contig_nx, gc_hundredths| VitalStats {
+        total_base_pairs: 9,
+        number_contigs: 2,
+        number_scaffolds: 1,
+        contig_nx,
+        scaffold_nx: [5, 6, 7, 8],
+        gc_hundredths,
+    };
+    let empty = json!({"status": "", "total_base_pairs": null, "number_contigs": null,
+        "number_scaffolds": null, "contig_nx": null, "scaffold_nx": null, "gc_hundredths": null,
+        "warnings": [], "message": null, "diagnostic": null});
+    let computed = with(
+        &empty,
+        &[
+            ("status", json!("computed")),
+            ("total_base_pairs", json!(9)),
+            ("number_contigs", json!(2)),
+            ("number_scaffolds", json!(1)),
+            ("scaffold_nx", json!([5, 6, 7, 8])),
+        ],
+    );
+    let full = [
+        ("contig_nx", json!([1, 2, 3, 4])),
+        ("gc_hundredths", json!(5000)),
+        ("warnings", json!(["w"])),
+    ];
+    for (result, expected) in [
+        (
+            Ok((stats(Some([1, 2, 3, 4]), Some(5000)), vec!["w".to_owned()])),
+            with(&computed, &full),
+        ),
+        (Ok((stats(None, None), Vec::new())), computed),
+        (
+            Err(VitalStatsError::Data("m".into())),
+            with(
+                &empty,
+                &[("status", json!("no-stats")), ("message", json!("m"))],
+            ),
+        ),
+        (
+            Err(VitalStatsError::Framing(Box::new(d.clone()))),
+            with(
+                &empty,
+                &[("status", json!("rejected")), ("diagnostic", why.clone())],
+            ),
+        ),
+    ] {
+        let doc = VitalStatsDocument::new(&result).unwrap();
+        is("vitalStats", &|style| text(&doc, style), &[], &expected);
+    }
+    for failed in [
+        VitalStatsError::OutOfMemory("m".into()),
+        VitalStatsError::Engine(EngineError::Cancelled),
+    ] {
+        assert!(VitalStatsDocument::new(&Err(failed)).is_err());
+    }
+
+    // Parent links: each verdict, disposition and view.
+    let claim =
+        |index, header_type: &str, checksum: &str, relationship: Option<&str>, verdict| Claim {
+            index,
+            header_type: header_type.into(),
+            checksum: checksum.into(),
+            relationship: relationship.map(Into::into),
+            verdict,
+        };
+    let not_checked = |reason| ClaimVerdict::NotChecked { reason };
+    let metadata = Value::Object(vec![("a_b".into(), Value::Null)]);
+    let views = [
+        ReferenceParent::Read {
+            checksum: "c".into(),
+            header_type: Some("FHR".into()),
+            metadata: metadata.clone(),
+        },
+        ReferenceParent::Unread {
+            reason: "r".into(),
+            reason_exact: true,
+        },
+        ReferenceParent::Raised {
+            python_type: "T".into(),
+            message: "m".into(),
+            message_exact: false,
+        },
+        ReferenceParent::Limit(Box::new(d.clone())),
+    ];
+    let dispositions = [
+        ParentDisposition::RecordedMatch,
+        ParentDisposition::NotRecorded,
+        ParentDisposition::ComparedNoMatch,
+        ParentDisposition::Unchecked {
+            code: "C".into(),
+            message: "why".into(),
+        },
+    ];
+    let rows = views
+        .into_iter()
+        .zip(dispositions)
+        .map(|(reference, disposition)| ParentRow {
+            label: "l\u{7f}".into(),
+            disposition,
+            report: bad.clone(),
+            reference,
+        });
+    let links = ParentLinkReport {
+        status: ParentLinkStatus::Fail,
+        require_all: true,
+        claims: vec![
+            claim(
+                0,
+                "FHR",
+                "x",
+                Some("r"),
+                ClaimVerdict::CheckedPass {
+                    parents: vec![0, 2],
+                },
+            ),
+            claim(
+                1,
+                "FHR",
+                "y",
+                None,
+                ClaimVerdict::CheckedFail { compared: vec![1] },
+            ),
+            claim(
+                2,
+                "FHR",
+                "z",
+                None,
+                not_checked(NotCheckedReason::NoReadableParentOfType {
+                    header_type: "FHR".into(),
+                    unreadable: vec![3],
+                }),
+            ),
+            claim(
+                3,
+                "FHR",
+                "z",
+                None,
+                not_checked(NotCheckedReason::NoSuppliedParentOfType {
+                    header_type: "FHR".into(),
+                }),
+            ),
+            claim(
+                4,
+                "",
+                "",
+                None,
+                not_checked(NotCheckedReason::IncompleteClaim),
+            ),
+        ],
+        parents: rows.collect(),
+        target: bad.outcome,
+        target_report: bad.clone(),
+        diagnostics: vec![d.clone(), d.clone()],
+        diagnostic_parents: vec![Some(3), None],
+        notices: vec!["n"],
+    };
+    let report = tree(&ReportDocument(&bad));
+    let claimed = |index: usize,
+                   kind: Option<&str>,
+                   checksum: Option<&str>,
+                   relationship: Option<&str>,
+                   verdict: &str,
+                   reason: Option<&str>,
+                   parents: &[usize]| {
+        json!({"index": index, "header_type": kind, "checksum": checksum,
+            "relationship": relationship, "verdict": verdict, "reason": reason,
+            "parents": parents})
+    };
+    let view = json!({"status": "", "checksum": null, "header_type": null, "metadata": null,
+        "reason": null, "type": null, "message": null, "exact": null, "diagnostic": null});
+    let row = |disposition: &str, code: Option<&str>, message: Option<&str>, reference: Json| {
+        json!({"label": "l\u{7f}", "disposition": disposition, "code": code, "message": message,
+            "report": report, "reference": reference})
+    };
+    let placed = |parent: Option<usize>| {
+        let mut out = why.clone();
+        out["parent"] = json!(parent);
+        out
+    };
+    let expected = json!({"status": "fail", "require_all": true, "claims": [
+            claimed(0, Some("FHR"), Some("x"), Some("r"), "checked-pass", None, &[0, 2]),
+            claimed(1, Some("FHR"), Some("y"), None, "checked-fail", None, &[1]),
+            claimed(2, Some("FHR"), Some("z"), None, "not-checked",
+                Some("no-readable-parent-of-type"), &[3]),
+            claimed(3, Some("FHR"), Some("z"), None, "not-checked",
+                Some("no-supplied-parent-of-type"), &[]),
+            claimed(4, None, None, None, "not-checked", Some("incomplete-claim"), &[]),
+        ],
+        "parents": [
+            row("recorded-match", None, None, with(&view, &[("status", json!("read")),
+                ("checksum", json!("c")), ("header_type", json!("FHR")),
+                ("metadata", json!({"a_b": null}))])),
+            row("not-recorded", None, None, with(&view, &[("status", json!("unread")),
+                ("reason", json!("r")), ("exact", json!(true))])),
+            row("compared-no-match", None, None, with(&view, &[("status", json!("raised")),
+                ("type", json!("T")), ("message", json!("m")), ("exact", json!(false))])),
+            row("unchecked", Some("C"), Some("why"), with(&view, &[("status", json!("limit")),
+                ("diagnostic", why.clone())])),
+        ],
+        "target": report, "diagnostics": [placed(Some(3)), placed(None)], "notices": ["n"]});
+    let doc = ParentLinksDocument(&links);
+    let content = ["metadata", "limits_applied"];
+    is(
+        "parent links",
+        &|style| text(&doc, style),
+        &content,
+        &expected,
+    );
+
+    // FHGM: a report with every member, then each error.
+    let evidence = || {
+        let row = RuleEvidence {
+            status: Verdict::Reject,
+            reason: "k".into(),
+        };
+        std::iter::once(("K_1".to_owned(), row)).collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let report = FhgmReport {
+        label: "L".into(),
+        contract: json!({"modelContractVersion": "0.1", "a_b": [1, 1.5, true, null]}),
+        model: Verdict::Reject,
+        header: Verdict::Pass,
+        checksum: ChecksumVerdict::Verify,
+        feature: Verdict::NotRun,
+        feature_reason: "f".into(),
+        rule: Some("K1".into()),
+        reason: Some("r".into()),
+        base: Some("b".into()),
+        base_sha256: Some("s".into()),
+        records: Some(2),
+        pointers: vec![Pointer {
+            model_id: "a'\n\u{7f}".into(),
+            verdict: "v".into(),
+            detail: "d".into(),
+        }],
+        history: 1,
+        disclosure: Some("x".into()),
+        rules: evidence(),
+        snapshots: vec![SnapshotEvidence {
+            subject: "s".into(),
+            rules: evidence(),
+        }],
+        warnings: vec!["w".into()],
+        inexact: vec!["reason"],
+        divergences: vec!["g"],
+    };
+    let rules = json!({"K_1": {"status": "reject", "reason": "k"}});
+    let empty = json!({"status": "", "report": null, "inexact": [], "divergences": [],
+        "message": null, "raised": null, "diagnostic": null});
+    let body = json!({"label": "L",
+        "contract": {"modelContractVersion": "0.1", "a_b": [1, 1.5, true, null]},
+        "model": "reject", "header": "pass", "checksum": "verify", "feature": "not-run",
+        "feature_reason": "f", "rule": "K1", "reason": "r", "base": "b", "base_sha256": "s",
+        "records": 2,
+        "pointers": [{"modelId": "a'\n\u{7f}", "verdict": "v", "detail": "d"}],
+        "history": 1, "disclosure": "x", "rules": rules,
+        "snapshots": [{"subject": "s", "rules": rules}], "warnings": ["w"],
+        "lines": ["L: model result: reject (K1): r", "L: released FHGFF3 header: pass",
+            "L: file checksum: verify", "L: GFF3 feature syntax/biology: not-run - f",
+            "L: base: b (sha256 s)", "L: records: 2; prior snapshots supplied: 1",
+            "L: model \"a'\\n\\x7f\" predecessor is v: d",
+            "L: a resolvable pointer identifies a predecessor record; it never asserts curator \
+             acceptance",
+            "L: x"]});
+    let expected = with(
+        &empty,
+        &[
+            ("status", json!("report")),
+            ("report", body.clone()),
+            ("inexact", json!(["reason"])),
+            ("divergences", json!(["g"])),
+        ],
+    );
+    assert_eq!(json!(report.lines()), body["lines"], "the lines, built");
+    let doc = FhgmDocument::new(Ok(&report)).unwrap();
+    is(
+        "FHGM",
+        &|style| text(&doc, style),
+        &["contract", "rules"],
+        &expected,
+    );
+    let bare = FhgmReport {
+        rule: None,
+        reason: None,
+        base: None,
+        base_sha256: None,
+        records: None,
+        pointers: Vec::new(),
+        disclosure: None,
+        ..report
+    };
+    let found = tree(&FhgmDocument::new(Ok(&bare)).unwrap());
+    let lines = json!([
+        "L: model result: reject",
+        "L: released FHGFF3 header: pass",
+        "L: file checksum: verify",
+        "L: GFF3 feature syntax/biology: not-run - f",
+        "L: base: not selected",
+        "L: records: unread; prior snapshots supplied: 1"
+    ]);
+    assert_eq!(found["report"]["lines"], lines);
+    assert_eq!(json!(bare.lines()), lines);
+    let raised = FhgmError::Raised {
+        python_type: "T".into(),
+        message: "m".into(),
+        message_exact: true,
+        divergences: vec!["g"],
+    };
+    for (error, expected) in [
+        (
+            FhgmError::Lane("m".into()),
+            with(
+                &empty,
+                &[("status", json!("lane")), ("message", json!("m"))],
+            ),
+        ),
+        (
+            raised,
+            with(
+                &empty,
+                &[
+                    ("status", json!("raised")),
+                    ("divergences", json!(["g"])),
+                    (
+                        "raised",
+                        json!({"type": "T", "message": "m", "exact": true}),
+                    ),
+                ],
+            ),
+        ),
+        (
+            FhgmError::Limit(Box::new(d.clone())),
+            with(
+                &empty,
+                &[("status", json!("limit")), ("diagnostic", why.clone())],
+            ),
+        ),
+    ] {
+        let doc = FhgmDocument::new(Err(&error)).unwrap();
+        is("an FHGM error", &|style| text(&doc, style), &[], &expected);
+    }
+    let failed = FhgmError::Engine(EngineError::Cancelled);
+    assert!(FhgmDocument::new(Err(&failed)).is_err());
+}
+
 /// `value` with every key in `camelCase`, by the C ABI's rule.
 fn recased(value: &Json) -> Json {
     recased_around(value, &[])
