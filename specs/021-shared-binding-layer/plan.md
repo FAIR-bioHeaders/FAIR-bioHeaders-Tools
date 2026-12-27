@@ -154,6 +154,9 @@ beside each host's existing tests.
 | F12 replaced-input class differs (engine `same-file`, hosts `bad-options`) | `crates/fair-bioheaders-tools/src/migrate/file.rs:1678-1687`; `crates/fair-bioheaders-tools-wasm/js/index.js:1367-1369`; `crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/FhEngine.java:694-702` | PR-18, PR-19 (hosts follow FS-7) |
 | F13 migrate temporary name can exceed `NAME_MAX` | `crates/fair-bioheaders-tools/src/migrate/paths.rs:411-415`; hosts `crates/fair-bioheaders-tools-wasm/js/index.js:2149-2159`, `FhAtomicOutput.java:71-82` | PR-15 (engine), PR-18, PR-19 (hosts) |
 | F14 `expanded_digits` misses the 1,000-digit edge (`9e999`) in combine's room | `value.rs:772-806`; used at `combine.rs:615`, `combine.rs:643` | PR-10 |
+| F15 a descriptor path passes `check_paths` when it is a pipe | `migrate/paths.rs`, `resolve_final` | PR-15 |
+| F16 strip and combine refuse the 40th link | `strip.rs`, `resolve_symlinks` | PR-16 |
+| F17 a commit after a failed write | `migrate/paths.rs`, `AtomicOutput::write_all` | PR-15 |
 
 ## Over-reservations P12 kept (targets for the layer)
 

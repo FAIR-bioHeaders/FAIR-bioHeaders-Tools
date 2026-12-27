@@ -164,10 +164,10 @@ lines in its description.
 
 ## Phase 14: User Story 3 — PR-14 contract, case set, Rust runner
 
-- [ ] T052 [US3] Copy `specs/021-shared-binding-layer/contracts/host-file-safety.md` rules into the case set `crates/fair-bioheaders-tools/tests/data/file-safety/cases.json` (≥ 40 cases covering FR-027, each with its `rule`; tagged per data-model.md, including `unicode-version-sensitive` cases for F9)
-- [ ] T053 [P] [US3] Validate the case file against `specs/021-shared-binding-layer/contracts/file-safety-cases.schema.json` in `crates/fair-bioheaders-tools/tests/file_safety.rs` (schema checked with the engine's own `jsonschema`)
-- [ ] T054 [US3] Implement the Rust runner in `crates/fair-bioheaders-tools/tests/file_safety.rs` over `check_paths`, `AtomicOutput`, `migrate_path` and strip and combine path outputs for every case without the `race` tag, and run the `race` cases in the in-crate `#[cfg(test)]` module `crates/fair-bioheaders-tools/src/migrate/file_tests.rs` through the existing `tests_hook` (`crates/fair-bioheaders-tools/src/migrate/file.rs:1789`), extended with the three FS-7 hooks (research R-09); each binary asserts that it ran every applicable case of its half (split by the `race` tag alone; the after-check and before-commit hooks are new, `tests_hook` has only the between-passes one)
-- [ ] T055 [US3] List the engine's current failures (expected F11, F13, F1 for strip/combine, F7) in `crates/fair-bioheaders-tools/tests/data/file-safety/expected-fail.json` (may only shrink)
+- [X] T052 [US3] Copy `specs/021-shared-binding-layer/contracts/host-file-safety.md` rules into the case set `crates/fair-bioheaders-tools/tests/data/file-safety/cases.json` (≥ 40 cases covering FR-027, each with its `rule`; tagged per data-model.md, including `unicode-version-sensitive` cases for F9)
+- [X] T053 [P] [US3] Validate the case file against `specs/021-shared-binding-layer/contracts/file-safety-cases.schema.json` in `crates/fair-bioheaders-tools/tests/file_safety.rs` (schema checked with the engine's own `jsonschema`)
+- [X] T054 [US3] Implement the Rust runner in `crates/fair-bioheaders-tools/tests/file_safety.rs` over `check_paths`, `AtomicOutput`, `migrate_path` and strip and combine path outputs for every case without the `race` tag, and run the `race` cases in the in-crate `#[cfg(test)]` module `crates/fair-bioheaders-tools/src/migrate/file_tests.rs` through the existing `tests_hook` (`crates/fair-bioheaders-tools/src/migrate/file.rs:1789`), extended with the three FS-7 hooks (research R-09); each binary asserts that it ran every applicable case of its half (split by the `race` tag alone; the after-check and before-commit hooks are new, `tests_hook` has only the between-passes one)
+- [X] T055 [US3] List the engine's current failures (expected F11, F13, F1 for strip/combine, F7) in `crates/fair-bioheaders-tools/tests/data/file-safety/expected-fail.json` (may only shrink)
 
 ---
 
@@ -175,7 +175,8 @@ lines in its description.
 
 - [ ] T056 [US3] `stat` the input before opening it and refuse a non-regular input as `bad-options` in `crates/fair-bioheaders-tools/src/migrate/file.rs` (line 1666; F11), with a FIFO test that would block today
 - [ ] T057 [US3] Cut NAME to 64 characters and 128 bytes and cap attempts at 16 in `AtomicOutput::create_unguarded` (`crates/fair-bioheaders-tools/src/migrate/paths.rs:411-415`; F13), with a 250-byte target name test; state the cut in `specs/020-spec-v1-support/contracts/migrate.md` `AtomicOutput` (line 1258)
-- [ ] T058 [US3] Shrink `expected-fail.json`; CHANGELOG lines for F11 and F13
+- [ ] T057a [US3] Refuse a descriptor path as a written role in `check_paths` whatever it names (F15), and refuse a commit after a failed write in `AtomicOutput` (F17), each with a test
+- [ ] T058 [US3] Shrink `expected-fail.json`; CHANGELOG lines for F11, F13, F15 and F17
 
 ---
 
@@ -184,6 +185,7 @@ lines in its description.
 - [ ] T059 [US3] Move `crates/fair-bioheaders-tools/src/migrate/paths.rs` to `crates/fair-bioheaders-tools/src/fsafe.rs` with `Profile::{ReplaceOnly, ReplaceOrInPlace}`, keeping the `migrate` re-exports
 - [ ] T060 [US3] Route strip (`crates/fair-bioheaders-tools/src/strip.rs:1160-1197`) and combine (`crates/fair-bioheaders-tools/src/combine.rs:1833-1862`) through `fsafe` with `ReplaceOrInPlace`; delete `temporary_beside` (`strip.rs:1334`)
 - [ ] T061 [US3] Mask copied mode bits with `0o777` and never copy the Windows read-only attribute to the temporary file (F1 engine: `strip.rs:1178`, `combine.rs:1853`); temporary names `.NAME.fhstrip-XXXXXX` from `[a-z0-9]`, NAME cut to 64 characters and 128 bytes, at most 16 attempts (F7, FS-5)
+- [ ] T061a [US3] Resolve strip and combine's output links as `check_paths` does, up to 40 in a row (F16)
 - [ ] T062 [US3] Empty `expected-fail.json` for Unix; CHANGELOG line for F1 (strip, combine)
 - [ ] T063 [US6] Bug-hunt review against released strip/combine behaviour (FR-029): the existing `tests/combine.rs`, strip tests and the case set must pass unchanged
 

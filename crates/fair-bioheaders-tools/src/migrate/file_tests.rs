@@ -2171,9 +2171,10 @@ fn an_input_replaced_by_a_rename_between_the_passes_is_input_changed() {
     let mut paths = MigratePaths::new(&input);
     paths.output = Some(dir.join("out.fa"));
     // The same bytes: only the file is another.
-    super::file::tests_hook::set_between(
+    super::file::tests_hook::set(
+        super::file::tests_hook::Moment::BetweenPasses,
         &input,
-        super::file::tests_hook::Between::Replace(std::fs::read(&input).unwrap()),
+        super::file::tests_hook::Change::Replace(std::fs::read(&input).unwrap()),
     );
     let m = engine
         .migrate_path(Container::Fasta, &paths, &MigrateOptions::default())
@@ -2196,9 +2197,10 @@ fn an_output_that_becomes_the_input_is_same_file() {
     let mut paths = MigratePaths::new(&input);
     paths.output = Some(out.clone());
     // Swapped in between the passes: refused before anything is written.
-    super::file::tests_hook::set_between(
+    super::file::tests_hook::set(
+        super::file::tests_hook::Moment::BetweenPasses,
         &input,
-        super::file::tests_hook::Between::LinkOutputToInput,
+        super::file::tests_hook::Change::LinkOutputToInput,
     );
     let e = engine
         .migrate_path(Container::Fasta, &paths, &MigrateOptions::default())
@@ -2235,4 +2237,63 @@ fn a_source_failing_in_its_first_piece_under_auto_holds_no_copy() {
         panic!("not migrated")
     };
     assert_eq!(m.status, MigrateStatus::Refused, "{:?}", m.diagnostics);
+}
+
+/// The shared file-safety cases that need a hook (specs/021
+/// contracts/host-file-safety.md FS-7, FS-12); `tests/file_safety.rs` runs
+/// the rest.
+#[path = "../../tests/file_safety_cases/mod.rs"]
+#[cfg_attr(not(unix), allow(dead_code))]
+mod file_safety_cases;
+
+#[cfg(unix)]
+#[test]
+fn every_race_case_that_holds_here_passes() {
+    use super::file::tests_hook::{self, Change, Moment};
+    use file_safety_cases::{Outcome, Scratch, applicable, differences, path, set_up, text, tree};
+    let engine = engine();
+    let source = fasta_of(&fhr21());
+    let mut ran = std::collections::BTreeMap::new();
+    for case in applicable(true) {
+        let id = text(&case, "id");
+        let scratch = Scratch::new(id);
+        let dir = &scratch.0;
+        set_up(dir, &case);
+        let call = &case["call"];
+        assert_eq!(
+            (text(call, "op"), &call["migrates"]),
+            ("migrate-file", &true.into())
+        );
+        let input = path(dir, &call["input"]);
+        std::fs::write(&input, &source).unwrap();
+        let mut paths = MigratePaths::new(&input);
+        paths.output = Some(path(dir, &call["output"]));
+        let before = tree(dir);
+        // A replacement has the same bytes: only the file is another.
+        let (moment, change) = match text(&case, "hook") {
+            "replace-input-after-check" => (Moment::AfterCheck, Change::Replace(source.clone())),
+            "replace-input-between-passes" => {
+                (Moment::BetweenPasses, Change::Replace(source.clone()))
+            }
+            "make-output-the-input-before-commit" => {
+                (Moment::BeforeCommit, Change::LinkOutputToInput)
+            }
+            other => panic!("unknown hook {other}"),
+        };
+        tests_hook::set(moment, &input, change);
+        let result = engine
+            .migrate_path(Container::Fasta, &paths, &MigrateOptions::default())
+            .and_then(|pending| pending.commit());
+        assert!(tests_hook::done(), "{id}: the hook did not run");
+        let outcome = Outcome::new(match &result {
+            Ok(m) if codes(&m.diagnostics) == ["MIGRATE.input-changed"] => "input-changed".into(),
+            Ok(m) => format!("the status {}", m.status),
+            Err(e) if e.usage_code() == Some(UsageCode::SameFile) => "same-file".into(),
+            Err(e) => e.to_string(),
+        });
+        let found = differences(dir, &case, &before, &outcome, None, &|_, _| false);
+        assert!(ran.insert((id.to_owned(), "migrate_path"), found).is_none());
+    }
+    assert_eq!(ran.len(), applicable(true).len());
+    file_safety_cases::judge(&ran);
 }

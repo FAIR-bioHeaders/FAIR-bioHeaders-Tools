@@ -628,3 +628,11 @@ and `value.rs` are under `crates/fair-bioheaders-tools/src/`; `__init__.py` is
   `count_nodes`), so a combine call can reserve less than it uses at that edge; the test at
   `combine.rs:3683-3687` compares against `expanded_digits` itself and so cannot see it. P12 left
   it for this phase because combine's reservation sweeps assert exact edges (Tools#389).
+- **F15** (PR-14) `check_paths` resolves `/dev/stdout` to its link's text. When standard output is
+  a pipe that text (`pipe:[N]`) names no file, so the check takes it for a new path and accepts
+  it; `AtomicOutput::create` then fails with an I/O error. FS-3 says `bad-options`.
+- **F16** (PR-14) Strip and combine's `resolve_symlinks` refuses 40 links in a row; FS-1 and
+  `check_paths` allow 40, as Linux does, and refuse the 41st.
+- **F17** (PR-13 review) `AtomicOutput::write_all` that failed (a full disk) leaves the value
+  usable: a host that then commits renames an incomplete file over the target. FS-6 needs the
+  commit to be refused.
