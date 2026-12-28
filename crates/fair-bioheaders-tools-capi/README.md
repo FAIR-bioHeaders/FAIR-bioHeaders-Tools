@@ -116,8 +116,8 @@ document's.
   file beside its target and rename it into place (M13.1): for the report,
   the ledger, or an output the host compresses. A failed commit deletes the
   temporary file and leaves the target as it was; freeing without a commit
-  deletes it; a write or a commit after a commit, or after a failed commit,
-  is `FH_E_STATE`.
+  deletes it; a write or a commit after a commit, after a failed commit or
+  after a failed write is `FH_E_STATE`.
 
 **Errors.** A failed call returns its code and sets `*err`:
 `FH_E_INVALID_ARGUMENT` for a usage error (M6.5: `bad-options`,

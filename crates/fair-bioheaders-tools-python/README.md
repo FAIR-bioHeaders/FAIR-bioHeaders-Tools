@@ -327,10 +327,10 @@ the engine's document gives it so, although the migrated output keeps
 | Failure | Python exception | `document` |
 | --- | --- | --- |
 | Usage error (M6.5): `bad-options`, `bad-operation`, `unsupported-operation`, `reserved-pointer`, `pointer-not-found`, `test-failed`, `bad-ledger`, `ledger-conflict`, `no-target`, `already-current`, `same-file`, ... | `MigrateUsageError`, a `ValueError`, with `code` and `pointer` | yes |
-| An argument the engine never sees as a value (unknown container, empty path, a path holding NUL, an input that is a directory or not seekable) | `MigrateUsageError` `bad-options`, `pointer` None | yes |
+| An argument the engine never sees as a value (unknown container, empty path, a path holding NUL, an input that is not a regular file) | `MigrateUsageError` `bad-options`, `pointer` None | yes |
 | Out of memory (M12), also handing the output or report to Python | `MemoryError` | yes (`error.kind` `out-of-memory`); none when memory runs out building the exception itself |
 | I/O | `OSError` (the errno's subclass, with `filename`) | yes (`io`) |
-| Engine state, cancellation, internal failure | `StateError`, `CancelledError`, `InternalError` | yes (`internal`) |
+| Engine state (a commit after a failed write of an `AtomicOutput`), cancellation, internal failure | `StateError`, `CancelledError`, `InternalError` | yes (`internal`) |
 | Host misuse of a result's state: a second commit (also after a failed one), a commit or write after `close`, a write after a commit, the ledger of a check or of an uncommitted migrated file | `RuntimeError` | no: plain text |
 | A Python argument of the wrong type (not a list or JSON text, an object with no JSON form, `check` not a `bool`) | `TypeError` | no |
 | A string holding a lone surrogate (in `operations`, `edits`, `ledger`, `label`, a ledger text or entry, `source`), a `str` path the file system encoding cannot represent (any path of `migrate_path`, `migrate_check_paths` or `AtomicOutput`; on POSIX a lone surrogate other than a surrogate escape; on Windows every `str` is representable, WTF-16), or a non-finite `float` or `Decimal` value | `MigrateUsageError` `bad-options`, `pointer` None | yes |

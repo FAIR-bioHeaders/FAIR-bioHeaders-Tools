@@ -173,10 +173,10 @@ lines in its description.
 
 ## Phase 15: User Story 3 — PR-15 engine `replace-only` fixes (F11, F13)
 
-- [ ] T056 [US3] `stat` the input before opening it and refuse a non-regular input as `bad-options` in `crates/fair-bioheaders-tools/src/migrate/file.rs` (line 1666; F11), with a FIFO test that would block today
-- [ ] T057 [US3] Cut NAME to 64 characters and 128 bytes and cap attempts at 16 in `AtomicOutput::create_unguarded` (`crates/fair-bioheaders-tools/src/migrate/paths.rs:411-415`; F13), with a 250-byte target name test; state the cut in `specs/020-spec-v1-support/contracts/migrate.md` `AtomicOutput` (line 1258)
-- [ ] T057a [US3] Refuse a descriptor path as a written role in `check_paths` whatever it names (F15), and refuse a commit after a failed write in `AtomicOutput` (F17), each with a test
-- [ ] T058 [US3] Shrink `expected-fail.json`; CHANGELOG lines for F11, F13, F15 and F17
+- [X] T056 [US3] `stat` the input before opening it and refuse a non-regular input as `bad-options` in `crates/fair-bioheaders-tools/src/migrate/file.rs` (line 1666; F11), with a FIFO test that would block today
+- [X] T057 [US3] Cut NAME to 64 characters and 128 bytes and cap attempts at 16 in `AtomicOutput::create_unguarded` (`crates/fair-bioheaders-tools/src/migrate/paths.rs:411-415`; F13), with a 250-byte target name test; state the cut in `specs/020-spec-v1-support/contracts/migrate.md` `AtomicOutput` (line 1258)
+- [X] T057a [US3] Refuse a descriptor path as a written role in `check_paths` whatever it names (F15), and refuse a commit after a failed write in `AtomicOutput` (F17), each with a test
+- [X] T058 [US3] Shrink `expected-fail.json`; CHANGELOG lines for F11, F13, F15 and F17
 
 ---
 

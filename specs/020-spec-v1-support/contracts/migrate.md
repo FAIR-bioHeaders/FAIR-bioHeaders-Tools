@@ -1160,7 +1160,7 @@ pub enum MigrateError {
     /// M12; never an abort; exit 1.
     OutOfMemory { message: String, context: ErrorContext },
     /// I/O, state, internal; exit 1. (An engine invalid argument, such as an
-    /// input that is a directory or not seekable, is `bad-options`; exit 2.)
+    /// input that is not a regular file, is `bad-options`; exit 2.)
     Engine { error: EngineError, context: ErrorContext },
 }
 impl MigrateError {
@@ -1232,7 +1232,11 @@ Any match is usage error `same-file`, naming both roles (`--report` and the inpu
 
 It also checks kinds. The ledger and report targets must be regular files or new paths. Anything
 else (a directory, a FIFO, a device, a descriptor path) is `bad-options` (M3.1 step 1). The one
-exception is `--report -`, which is standard output and not a path. The
+exception is `--report -`, which is standard output and not a path. A descriptor path
+(`/dev/stdout`, `/dev/fd/N`, `/proc/self/fd/N`), also through a link or spelled otherwise
+(`/dev//fd/N`, `/proc/PID/fd/N`, a linked or relative directory), is refused whatever is
+behind it, a regular file too (specs/021 F15). The input's kind is checked before it is opened,
+so a FIFO never blocks the call (specs/021 F11). The
 CLI calls `check_paths` for every route: `migrate_path`, the stream form for compressed output,
 and the `unchanged` copy. PyO3 exposes it as `fair_bioheaders_tools.migrate_check_paths`, the C
 ABI as `fh_migrate_check_paths`.
@@ -1255,9 +1259,11 @@ kept (`a_read_only_target_on_windows_is_kept`, `cfg(windows)`).
 **`AtomicOutput` and `commit`.**
 
 - `create` resolves symbolic links in `target`, then creates `.NAME.fhmigrate-XXXXXX` (NAME the
-  target's file name, `XXXXXX` random) in the target's directory with exclusive create, and the
+  target's file name, cut to at most 64 characters and 128 bytes, `XXXXXX` random) in the target's directory with exclusive create, and the
   target's permission bits when the target exists. If it cannot, it is an I/O error and nothing
   is touched.
+- A write that fails may have written a part, so every later write and the `commit` are a state
+  error and the target is left as it was (specs/021 F17).
 - `commit` flushes and syncs the file, renames it over the target, and then syncs the directory
   on Unix where the platform allows it (not on Windows).
 - A failure inside `commit` deletes the temporary file and leaves the target as it was.

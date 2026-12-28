@@ -140,7 +140,7 @@ pub fn path(dir: &Path, name: &Json) -> PathBuf {
 }
 
 fn os_name(name: &Json) -> OsString {
-    if let Some(name) = name.as_str() {
+    if let Some(name) = name.as_str().or(name["absolute"].as_str()) {
         return name.into();
     }
     #[cfg(unix)]

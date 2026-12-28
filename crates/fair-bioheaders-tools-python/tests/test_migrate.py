@@ -9,6 +9,7 @@ with ``commit``, ``Engine.ledger_merge``, ``migrate_check_paths`` and
 import gzip
 import json
 import os
+import subprocess
 import sys
 import threading
 from decimal import Decimal
@@ -890,3 +891,40 @@ def test_engine_work_runs_detached(engine, parent):
     for thread in threads:
         thread.join()
     assert results == [expected] * 4
+
+
+def test_an_incomplete_atomic_output_replaces_nothing(tmp_path):
+    """A write that fails part-way (as on a full disk) cannot be committed."""
+    if sys.platform == "win32":
+        return  # No file size limit there to make a write fail.
+    target = tmp_path / "out.txt"
+    target.write_text("old")
+    child = """
+import resource, sys
+import fair_bioheaders_tools as fht
+
+output = fht.AtomicOutput(sys.argv[1])
+resource.setrlimit(resource.RLIMIT_FSIZE, (1000, 1000))
+output.write(b"a" * 900)
+try:
+    output.write(b"b" * 900)
+except OSError as e:
+    print(type(e).__name__, e.document["error"]["kind"])
+for call in (lambda: output.write(b"c"), output.commit):
+    try:
+        call()
+    except fht.StateError as e:
+        print("StateError", e.document["error"]["kind"], str(e).split(":")[0])
+    except RuntimeError as e:
+        print("RuntimeError")
+"""
+    ran = subprocess.run(
+        [sys.executable, "-c", child, str(target)], capture_output=True, text=True
+    )
+    assert ran.stdout.splitlines() == [
+        "OSError io",
+        "StateError internal invalid state",
+        "StateError internal invalid state",
+    ], ran.stderr
+    assert target.read_text() == "old"
+    assert os.listdir(tmp_path) == ["out.txt"]

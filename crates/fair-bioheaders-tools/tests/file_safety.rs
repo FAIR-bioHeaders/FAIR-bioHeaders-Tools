@@ -150,8 +150,8 @@ fn in_a_child(id: &str, writer: &'static str) -> Vec<String> {
         .find_map(|l| l.strip_prefix("DIFFERENCES "))
         .unwrap_or_else(|| panic!("{id}: the child said {errors}"));
     let mut found: Vec<String> = serde_json::from_str(found).unwrap();
-    if writer != "check_paths" && found.is_empty() {
-        let case = case_of(id);
+    let case = case_of(id);
+    if case["call"]["op"] == "write-output" && found.is_empty() {
         let bytes = text(&case["call"], "bytes");
         if !String::from_utf8_lossy(&out.stdout).contains(bytes) {
             found.push("nothing on the standard output".into());

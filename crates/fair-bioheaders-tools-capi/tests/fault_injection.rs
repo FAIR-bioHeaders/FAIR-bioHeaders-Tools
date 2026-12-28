@@ -341,10 +341,13 @@ fn seqcol_result_conversion_out_of_memory_is_range() {
 
 // The migrate conversion hook (`test_fail_migrated_conversion`) is
 // process-wide: while it is set, every migrate result in this test binary
-// fails. No other test here migrates. Building the FASTA input combines, so
-// this test holds COMBINE_HOOKS.
+// fails. Every test here that migrates holds `MIGRATE_HOOK`. Building the FASTA
+// input combines, so the next test also holds COMBINE_HOOKS.
+static MIGRATE_HOOK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn migrate_out_of_memory_is_range_with_a_document_and_engine_survives() {
+    let _hook = MIGRATE_HOOK.lock().unwrap_or_else(|e| e.into_inner());
     let _hooks = COMBINE_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
     // An FHR 2.1 record (raw-main, read by V8 under the default profile),
     // as metadata and as a stamped FASTA (file input).
@@ -517,6 +520,7 @@ fn migrate_out_of_memory_is_range_with_a_document_and_engine_survives() {
 /// the error's own code with its message, and the same call works afterwards.
 #[test]
 fn json_texts_that_do_not_fit_are_range_and_the_call_works_again() {
+    let _hook = MIGRATE_HOOK.lock().unwrap_or_else(|e| e.into_inner());
     use fair_bioheaders_tools::binding::document::fault::fail_writes;
 
     fn message(err: *mut fh_error) -> String {

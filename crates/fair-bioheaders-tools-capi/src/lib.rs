@@ -6161,7 +6161,9 @@ pub unsafe extern "C" fn fh_atomic_output_create(
 }
 
 /// Append `n` bytes to the temporary file. FH_E_STATE (plain text) after a
-/// commit, or after a failed one.
+/// commit, or after a failed one. A write that fails (FH_E_IO) may have
+/// written a part: a later write or commit is FH_E_STATE with an M9.2 error
+/// document, and the target is left as it was.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_atomic_output_write(
     a: *mut fh_atomic_output,
@@ -6190,7 +6192,9 @@ pub unsafe extern "C" fn fh_atomic_output_write(
 /// Flush and sync the file, rename it over the target, then sync the
 /// directory (Unix). A failure deletes the temporary file and leaves the
 /// target as it was. A second commit (also after a failed one) is
-/// FH_E_STATE (plain text) and changes nothing.
+/// FH_E_STATE (plain text) and changes nothing. A commit after a failed
+/// write is FH_E_STATE too, with an M9.2 error document, and also deletes
+/// the temporary file.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_atomic_output_commit(
     a: *mut fh_atomic_output,

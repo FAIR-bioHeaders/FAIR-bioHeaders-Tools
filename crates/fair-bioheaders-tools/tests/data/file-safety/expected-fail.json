@@ -1,13 +1,8 @@
 {
   "version": 1,
   "entries": [
-    {"case": "descriptor-output", "writer": "check_paths", "finding": "F15", "on": "linux"},
-    {"case": "device-input", "writer": "migrate_path", "finding": "F11"},
-    {"case": "fifo-input", "writer": "migrate_path", "finding": "F11"},
     {"case": "forty-links-are-followed", "writer": "strip_path", "finding": "F16", "on": "linux"},
     {"case": "forty-links-are-followed", "writer": "combine_path", "finding": "F16", "on": "linux"},
-    {"case": "name-of-250-bytes", "writer": "AtomicOutput", "finding": "F13"},
-    {"case": "name-of-long-characters", "writer": "AtomicOutput", "finding": "F13"},
     {"case": "set-group-id-is-not-copied", "writer": "strip_path", "finding": "F1"},
     {"case": "set-group-id-is-not-copied", "writer": "combine_path", "finding": "F1"},
     {"case": "set-user-id-is-not-copied", "writer": "strip_path", "finding": "F1", "on": "root"},
