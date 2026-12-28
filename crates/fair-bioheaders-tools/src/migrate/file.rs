@@ -1624,6 +1624,20 @@ fn read_all(
     }
 }
 
+/// The error when the input cannot be read a second time: an input that has
+/// no position to return to is the caller's to spool first; any other failure
+/// is the file system's.
+fn not_rewound(input: &std::path::Path, e: &std::io::Error) -> MigrateError {
+    if e.kind() == std::io::ErrorKind::NotSeekable {
+        return MigrateError::bad_options(format!(
+            "input {} is not seekable ({e}): migrate reads it twice; copy it to another \
+             file system first, or use migrate_stream",
+            input.display()
+        ));
+    }
+    MigrateError::engine(EngineError::io_at(input, e))
+}
+
 impl Engine {
     /// Migrate an input held in memory (contracts/migrate.md M2, M3). A
     /// file input may be plain, gzip or BGZF; the output is plain. Both
@@ -1799,7 +1813,7 @@ impl Engine {
             }
             let mut output = super::AtomicOutput::create(target)?;
             let mut piece = Vec::new();
-            std::io::Seek::rewind(&mut file).map_err(unreadable)?;
+            std::io::Seek::rewind(&mut file).map_err(|e| not_rewound(input, &e))?;
             read_all(&mut file, input, |chunk| {
                 let mut rest = chunk;
                 while !rest.is_empty() {
@@ -1952,5 +1966,27 @@ pub(crate) mod tests_hook {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn only_an_input_without_a_position_is_the_callers_to_spool() {
+        let input = std::path::Path::new("in.fa");
+        assert!(matches!(
+            not_rewound(input, &Error::from(ErrorKind::NotSeekable)),
+            MigrateError::Usage {
+                code: UsageCode::BadOptions,
+                ..
+            }
+        ));
+        assert!(matches!(
+            not_rewound(input, &Error::other("disk")),
+            MigrateError::Engine { .. }
+        ));
     }
 }
