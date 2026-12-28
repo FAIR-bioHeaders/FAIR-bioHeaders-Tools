@@ -7,6 +7,7 @@ package io.github.fairbioheaders.core;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.NotDirectoryException;
@@ -32,7 +33,7 @@ public final class FhMigratePaths {
     /**
      * A named path. {@code attributes} of an existing file; for a new one, {@code at} the path a
      * write would create, {@code parent} its directory (null when there is none) and {@code name}
-     * its folded name.
+     * its folded name (null when it is not exact as a string: only the paths are compared then).
      */
     private record Named(String role, Path path, BasicFileAttributes attributes, Path at, Path parent,
             String name) {
@@ -112,15 +113,41 @@ public final class FhMigratePaths {
         try {
             named.add(new Named(role, p, Files.readAttributes(p, BasicFileAttributes.class), null, null, null));
             return;
-        } catch (NoSuchFileException | NotDirectoryException e) {
-            // A new path.
         } catch (IOException e) {
-            throw new FhException(6, "cannot read " + p + ": " + e, e);
+            if (!absent(p, e)) {
+                throw new FhException(6, "cannot read " + p + ": " + e, e);
+            }
         }
         Path at = finalTarget(p);
         Path parent = at.toAbsolutePath().getParent();
         named.add(new Named(role, p, null, at, parent != null && Files.isDirectory(parent) ? parent : null,
-                fold(name(at))));
+                exact(at) ? fold(name(at)) : null));
+    }
+
+    /**
+     * Whether {@code e}, from looking at {@code p}, says that there is no such file: also when
+     * something in its directory part is a file, for which the JDK has no exception of its own.
+     */
+    private static boolean absent(Path p, IOException e) {
+        if (e instanceof NoSuchFileException || e instanceof NotDirectoryException) {
+            return true;
+        }
+        for (Path up = p.toAbsolutePath().getParent(); up != null; up = up.getParent()) {
+            if (Files.exists(up)) {
+                return !Files.isDirectory(up);
+            }
+        }
+        return false;
+    }
+
+    /** Whether the last name of {@code p} is exact as a string (FS-9). */
+    private static boolean exact(Path p) {
+        Path name = p.getFileName();
+        try {
+            return name == null || name.getFileSystem().getPath(name.toString()).equals(name);
+        } catch (InvalidPathException e) {
+            return false;
+        }
     }
 
     /** The last name of {@code p}, empty when it has none. */
@@ -136,7 +163,7 @@ public final class FhMigratePaths {
      * contracts/host-file-safety.md).
      */
     static void writable(String what, Path p, Path resolved) throws IOException {
-        if (!resolved.getFileSystem().getPath(resolved.toString()).equals(resolved)) {
+        if (!exact(resolved)) {
             throw new FhException(3, what + " has a name that this JVM cannot decode exactly", "bad-options");
         }
         if (namesDescriptor(p, resolved)) {
@@ -179,18 +206,12 @@ public final class FhMigratePaths {
         if (parent == null) {
             return false;
         }
-        if (entries(parent.toString(), number)) {
-            return true;
-        }
         try {
-            return entries(parent.toRealPath().toString(), number);
+            String directory = parent.toRealPath().toString();
+            return number ? directory.equals("/dev/fd") || directory.matches("/proc/(.*/)?fd") : directory.equals("/dev");
         } catch (IOException e) {
             return false;
         }
-    }
-
-    private static boolean entries(String directory, boolean number) {
-        return number ? directory.equals("/dev/fd") || directory.matches("/proc/(.*/)?fd") : directory.equals("/dev");
     }
 
     /**
@@ -210,15 +231,21 @@ public final class FhMigratePaths {
                 if (name == null || parent == null || name.toString().equals(".") || name.toString().equals("..")) {
                     try {
                         return at.toRealPath();
-                    } catch (NoSuchFileException | NotDirectoryException e) {
-                        return written;
+                    } catch (IOException e) {
+                        if (absent(at, e)) {
+                            return written;
+                        }
+                        throw e;
                     }
                 }
                 Path dir;
                 try {
                     dir = parent.toRealPath();
-                } catch (NoSuchFileException | NotDirectoryException e) {
-                    return written;
+                } catch (IOException e) {
+                    if (absent(at, e)) {
+                        return written;
+                    }
+                    throw e;
                 }
                 at = dir.resolve(name);
                 if (!Files.isSymbolicLink(at)) {
@@ -247,8 +274,9 @@ public final class FhMigratePaths {
         if (a.attributes() != null) {
             return sameFile(a.path(), a.attributes(), b.path(), b.attributes());
         }
-        if (a.parent() == null || b.parent() == null) {
-            return a.at().equals(b.at());
+        if (a.parent() == null || b.parent() == null || a.name() == null || b.name() == null) {
+            // As written: Windows paths are equal in any case, their strings are not.
+            return a.at().equals(b.at()) && a.at().toString().equals(b.at().toString());
         }
         return a.name().equals(b.name())
                 && sameFile(a.parent(), Files.readAttributes(a.parent(), BasicFileAttributes.class), b.parent(),

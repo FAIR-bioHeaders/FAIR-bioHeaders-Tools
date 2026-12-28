@@ -14,7 +14,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.DosFileAttributes;
+import java.nio.file.attribute.DosFileAttributeView;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.SecureRandom;
@@ -164,8 +164,9 @@ public final class FhAtomicOutput extends OutputStream {
             channel = null;
             // A read-only target on Windows is kept, whether or not the system's rename would
             // replace it (FS-8).
-            if (Files.getFileAttributeView(at, PosixFileAttributeView.class) == null && Files.exists(at)
-                    && Files.readAttributes(at, DosFileAttributes.class).isReadOnly()) {
+            DosFileAttributeView dos = Files.getFileAttributeView(at, PosixFileAttributeView.class) == null
+                    ? Files.getFileAttributeView(at, DosFileAttributeView.class) : null;
+            if (dos != null && Files.exists(at) && dos.readAttributes().isReadOnly()) {
                 throw new IOException("the target is read-only");
             }
             Files.move(temporary, at, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);

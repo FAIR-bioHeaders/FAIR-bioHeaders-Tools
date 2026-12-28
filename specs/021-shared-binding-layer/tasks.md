@@ -220,7 +220,7 @@ lines in its description.
 - [X] T076 [US3] Compare missing-parent paths as written, never `normalize()` (`crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/FhMigratePaths.java:123, 130`; F6); suffix from `[a-z0-9]`, 16 attempts, NAME cut to 64 characters and 128 bytes in `FhAtomicOutput.java:71-82` (F7, FS-5)
 - [X] T077 [US3] When `fileKey` is null (Windows), check at commit that the output is not the opened input with `Files.isSameFile` in `Input.notTheOutput` (`crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/FhEngine.java:655`; F5); report a replaced input as `same-file` (`FhEngine.java:694-702`; F12); compare a new path's parent by `Files.isSameFile`, not `toRealPath`, when there is no file key (`FhMigratePaths.java:100`; FS-10)
 - [X] T078 [US3] Refuse a name whose `toString()` does not round-trip before `fold` (`crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/FhMigratePaths.java:103`) as `bad-options` (Q5)
-- [ ] T079 [US6] Bug-hunt review of the Java file paths against the contract
+- [X] T079 [US6] Bug-hunt review of the Java file paths against the contract
 
 ---
 

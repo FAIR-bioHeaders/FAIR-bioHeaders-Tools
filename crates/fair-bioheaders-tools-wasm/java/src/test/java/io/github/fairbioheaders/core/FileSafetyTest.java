@@ -47,6 +47,7 @@ class FileSafetyTest {
     private static final String OS = System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT);
     private static final boolean WINDOWS = OS.contains("windows");
     private static final boolean LINUX = OS.contains("linux");
+    private static final boolean UTF8_NAMES = System.getProperty("sun.jnu.encoding", "UTF-8").equalsIgnoreCase("UTF-8") || WINDOWS;
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @TempDir
@@ -78,7 +79,7 @@ class FileSafetyTest {
         if (!Files.exists(p, LinkOption.NOFOLLOW_LINKS)) {
             return null;
         }
-        int mode = WINDOWS ? 0 : (int) Files.getAttribute(p, "unix:mode", LinkOption.NOFOLLOW_LINKS) & 07777;
+        int mode = WINDOWS || p.getFileSystem() != java.nio.file.FileSystems.getDefault() ? 0 : (int) Files.getAttribute(p, "unix:mode", LinkOption.NOFOLLOW_LINKS) & 07777;
         if (Files.isSymbolicLink(p)) {
             return new Entry("link", mode, null, Files.readSymbolicLink(p).toString());
         }
@@ -315,11 +316,15 @@ class FileSafetyTest {
 
     @Test
     void everyCaseThatAppliesHerePasses() throws Exception {
+        FhCoreTest.need(UTF8_NAMES, "a JVM whose file names are UTF-8 (sun.jnu.encoding)");
         load();
         JsonNode cases = JSON.readTree(REPO.resolve(
                 "crates/fair-bioheaders-tools/tests/data/file-safety/cases.json").toFile()).get("cases");
         Map<String, List<String>> wrong = new TreeMap<>();
         List<String> skipped = new ArrayList<>();
+        java.util.Set<String> never = new TreeSet<>(List.of("non-utf8", "windows-surrogate"));
+        never.addAll(WINDOWS ? List.of("unix", "linux", "macos") : List.of("windows", LINUX ? "macos" : "linux"));
+        List<String> unreasoned = new ArrayList<>();
         int ran = 0;
         int known = 0;
         for (JsonNode c : cases) {
@@ -334,6 +339,15 @@ class FileSafetyTest {
             }
             if (!applies) {
                 skipped.add(id);
+                boolean reason = false;
+                for (JsonNode tag : c.get("tags")) {
+                    // By the platform, or by what this user may do.
+                    reason |= never.contains(tag.asText()) || (WINDOWS && tag.asText().equals("needs-symlink-privilege"))
+                            || (tag.asText().equals("root-skips") && "root".equals(System.getProperty("user.name")));
+                }
+                if (!reason) {
+                    unreasoned.add(id);
+                }
                 continue;
             }
             Path dir = Files.createDirectory(temporary.toRealPath().resolve(id));
@@ -379,9 +393,7 @@ class FileSafetyTest {
         assertEquals(Map.of(), wrong);
         assertTrue(known >= 67, known + " cases");
         // A case that is skipped without a reason fails (FS-12).
-        if (LINUX && holds("root-skips")) {
-            assertEquals(6, skipped.size(), skipped.toString());
-        }
+        assertEquals(List.of(), unreasoned);
     }
 
     @Test
@@ -412,6 +424,51 @@ class FileSafetyTest {
     }
 
     @Test
+    void onlyTheLastNameHasToBeText() throws Exception {
+        Assumptions.assumeTrue(LINUX, "file names are bytes");
+        load();
+        Path dir = Files.createDirectory(Path.of(URI.create(temporary.toRealPath().toUri() + "d%FF")));
+        Path input = Files.write(dir.resolve("in.fa"), migrates);
+        for (int i = 0; i < 2; i++) {
+            engine.migrateFile(input, dir.resolve("out.fa"), FhCore.C_AUTO, null, 1 << 16);
+            assertArrayEquals(migrated, Files.readAllBytes(dir.resolve("out.fa")));
+        }
+        assertEquals("same-file", assertThrows(FhException.class,
+                () -> FhMigratePaths.check(input, dir.resolve("New"), dir.resolve("new"), List.of(), null)).reason());
+        Assumptions.assumeTrue(UTF8_NAMES, "the name U+FFFD");
+        // A read role is never compared by a lossy decoding.
+        Path patch = Path.of(URI.create(temporary.toRealPath().toUri() + "o%FF"));
+        FhMigratePaths.check(null, Path.of(patch.toString()), null, List.of(), patch);
+    }
+
+    @Test
+    void aFileSystemWithoutPosixOrDosAttributesWorks() throws Exception {
+        load();
+        Path input = Files.write(temporary.resolve("in.fa"), migrates);
+        URI zip = URI.create("jar:" + temporary.resolve("files.zip").toUri());
+        try (var files = java.nio.file.FileSystems.newFileSystem(zip, Map.of("create", "true"))) {
+            Path output = files.getPath("/out.fa");
+            for (int i = 0; i < 2; i++) {
+                assertEquals("migrated", FhStripStream.stringOf(
+                        engine.migrateFile(input, output, FhCore.C_AUTO, null, 1 << 16), "status"));
+                assertArrayEquals(migrated, Files.readAllBytes(output));
+            }
+            assertEquals(List.of(output), List.copyOf(tree(files.getPath("/")).keySet()));
+        }
+    }
+
+    @Test
+    void aPathThroughAFileIsANewPathAndCreatesNothing() throws Exception {
+        load();
+        Path input = Files.write(temporary.resolve("in.fa"), migrates);
+        Path through = input.resolve("out.fa");
+        FhMigratePaths.check(input, through);
+        assertEquals(6, assertThrows(FhException.class,
+                () -> engine.migrateFile(input, through, FhCore.C_AUTO, null, 1 << 16)).code());
+        assertArrayEquals(migrates, Files.readAllBytes(input));
+    }
+
+    @Test
     void everySpellingOfADescriptorIsRefused() throws Exception {
         Assumptions.assumeTrue(LINUX, "/proc");
         Path dir = temporary.toRealPath();
@@ -424,8 +481,9 @@ class FileSafetyTest {
             assertEquals("bad-options", assertThrows(FhException.class,
                     () -> FhMigratePaths.check(null, null, Path.of(p), List.of(), null), p).reason());
         }
-        // Such names elsewhere are ordinary.
+        // Such names elsewhere are ordinary, however they are spelled.
         FhMigratePaths.check(null, dir.resolve("fd/1"), dir.resolve("stdout"), List.of(), null);
+        FhMigratePaths.check(null, Path.of("/proc/.." + dir + "/fd/1"));
     }
 
     @Test
@@ -453,8 +511,12 @@ class FileSafetyTest {
                             throw new AssertionError(e);
                         }
                     };
-                    String r = engine.migrateFile(input, dir.resolve("out"), FhCore.C_AUTO, null, chunk);
-                    engine.moments = moment -> { };
+                    String r;
+                    try {
+                        r = engine.migrateFile(input, dir.resolve("out"), FhCore.C_AUTO, null, chunk);
+                    } finally {
+                        engine.moments = moment -> { };
+                    }
                     assertTrue(inputChanged(r), kind.getKey() + " " + when + " " + chunk + ": " + r);
                     assertEquals(List.of(input), List.copyOf(tree(dir).keySet()));
                 }

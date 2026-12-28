@@ -39,6 +39,8 @@ are released together from `core-vX.Y.Z` tags; see
     and the directories of new paths by the system, not by name (FS-10);
   - `/dev/stdout` and other descriptor paths, and a name the JVM cannot decode
     exactly, are `bad-options` as an output, report or ledger;
+  - a path through a file (`in.fa/x`) is a new path for `check`, as for the
+    engine; writing there is still code 6;
   - paths in a directory that does not exist are compared as written (F6);
   - the temporary file's name is lower case and holds at most 64 characters and
     128 bytes of the output's, in at most 16 attempts (F7);

@@ -580,8 +580,13 @@ public final class FhEngine implements AutoCloseable {
      * java.nio.file.Path, java.nio.file.Path, java.nio.file.Path, java.util.List,
      * java.nio.file.Path)} first when a report, ledgers or a patch are named too. The input is
      * opened once (a regular file, the one the path named: a directory is code 3 {@code
-     * "bad-options"}, a missing or unreadable file code 6) and read twice through that one
-     * channel, never written. Once pass 1 says the input migrates, the output is written through
+     * "bad-options"}, a missing or unreadable file code 6, one replaced between the check and its
+     * opening code 3 {@code "same-file"}) and read twice through that one channel, never written.
+     * When the path names another file later, the status is {@code refused} with {@code
+     * MIGRATE.input-changed}. The JDK gives no identity of an open file, so a replacement is seen
+     * by the path's file key (device and inode), and on Windows, which has none, by its size and
+     * times: one with the same size, modification and creation time (elsewhere: the same device
+     * and inode) stays unnoticed. Once pass 1 says the input migrates, the output is written through
      * an {@link FhAtomicOutput} beside {@code output} (a temporary file that cannot be created
      * there, in a read-only directory say, is code 6 and nothing is touched) and renamed into
      * place only when the status is {@code migrated}, after the paths are checked again; any
@@ -637,7 +642,8 @@ public final class FhEngine implements AutoCloseable {
             try (FhAtomicOutput out = FhAtomicOutput.create(output)) {
                 readInput(in, buffer, input, (b, n) -> s.write(b, 0, n, out::write));
                 moments.accept("second-pass");
-                // Or here one byte longer, which is never written.
+                // Or here one byte longer, which is never written. (A result that would have been
+                // refused for another reason says input-changed then, which is true as well.)
                 if (opened.replaced()) {
                     s.write(new byte[] {'\n'}, 0, 1, piece -> {});
                 }
@@ -694,7 +700,7 @@ public final class FhEngine implements AutoCloseable {
             } catch (java.nio.file.NoSuchFileException e) {
                 // A new output is not the input.
             } catch (IOException e) {
-                throw new FhException(6, "cannot read the output " + output + ": " + e, e);
+                throw new FhException(6, "cannot compare the output " + output + " with the input " + path + ": " + e, e);
             }
         }
     }
