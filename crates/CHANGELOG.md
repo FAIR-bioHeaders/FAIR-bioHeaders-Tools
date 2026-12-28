@@ -50,6 +50,24 @@ are released together from `core-vX.Y.Z` tags; see
   - after a write to an `FhAtomicOutput` that failed, a commit is code 5; it put
     the incomplete file in place;
   - messages number ledgers from 1, as the engine's do.
+- **Python: the outputs `strip` and `combine` write from bytes, buffers and file
+  objects follow the engine's file rules** (specs/021 PR-20), checked with the
+  engine's shared cases; outputs from paths are the engine's own (PR-16):
+  - an output that replaces a file no longer inherits its set-user-ID,
+    set-group-ID or sticky bit (F1);
+  - a new output has the permissions the umask gives, as from a path; it was
+    always `0600`;
+  - `new.fa/` is an error; it created `new.fa`;
+  - the temporary file is `.NAME.fhstrip-XXXXXX`, 16 names are tried (F7), and
+    an error names the output, not the temporary file;
+  - the output is synced before the rename, and its directory after it;
+  - `/dev/fd/N` with a number no descriptor can have is an ordinary path; 5,000
+    digits raised a `ValueError` about integer strings (D5);
+  - path objects whose `__fspath__` is `bytes` work for the inputs and the
+    output; they raised `TypeError` (F8).
+- **Python documentation** (#395): `StripResult.stripped` also holds for input
+  without a header, the module overview covers rule V8 and the profiles, and
+  `Engine.strip` is described by kind of input and output.
 - **JS: `migrateFile`, `checkPaths` and `AtomicOutput` follow the engine's file
   rules** (specs/021 PR-18), checked with the engine's shared cases:
   - an output that ends in a separator, or is a link to such a name, is

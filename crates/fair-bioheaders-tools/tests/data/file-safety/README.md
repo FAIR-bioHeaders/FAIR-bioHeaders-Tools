@@ -40,3 +40,8 @@ What the Rust engine does not do yet: the `case`, the `writer`, the finding (`F-
 when only one platform shows it, `on` (`linux`, `macos`, or `root`: a Unix user whom permission
 bits do not hold, whose writes also keep a set-user-ID bit the kernel clears for others). An entry that passes fails the run, so the file only
 shrinks. `temporary-name` is a check of the Rust runner's own.
+
+## `descriptor-numbers.json`
+
+The number a descriptor path names on Unix, or null for an ordinary path (FS-3). Read by the engine's
+own test and the Python wrapper's. `digit` is appended `times` times to `path`.

@@ -5,7 +5,7 @@
 
 One implementation of header framing, exact SHA-512/256 checksum coverage,
 portable YAML/JSON metadata with exact numbers, strict gzip/BGZF input,
-record-aware schema selection (V1-V7), JSON Schema 2020-12 validation and
+record-aware schema selection (V1-V8), JSON Schema 2020-12 validation and
 family predicates for FASTA, GFA, FHP-FASTA and FHGFF3 files and YAML/JSON
 metadata files, framing-only header removal (:meth:`Engine.strip`),
 ``derivedFrom`` parent-link identity (:meth:`Engine.verify_parent_links`),
@@ -18,11 +18,19 @@ of ``verify-links`` (:meth:`Engine.genome_reference_result`) and the
 opt-in FHGM model checks (:meth:`Engine.fhgm_check_models`). JSON-LD and
 microdata are outside this engine and are reported as not run.
 
+``Engine()`` uses the ``family-1`` profile: raw-main reads as Specification
+v1.0.0, a record that states an earlier major is read by rule V8 with a
+warning, and :meth:`Engine.migrate` and :meth:`Engine.migrate_path` bring such
+a record to FHR 3.0, FHP 2.0 or FHGFF3 2.0. ``Engine("python")`` is the
+separate profile of the ``fair-bioheaders`` toolkit: raw-main reads as v0.8.0,
+and it has no migration targets.
+
 Verdicts are returned in a :class:`Report`; call failures raise
 :class:`EngineError` subclasses.
 """
 
 import decimal
+import errno
 import io
 import json
 import math
@@ -31,7 +39,6 @@ import operator
 import os
 import secrets
 import stat
-import tempfile
 import unicodedata
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError
@@ -290,7 +297,10 @@ class StripResult:
 
     @property
     def stripped(self) -> bool:
-        """Whether the header block was removed."""
+        """Whether the strip succeeded, also for input that has no header.
+
+        A header was there when ``header_lines > 0``. After a rejection the
+        header counters are ``None``."""
         return self.status == "stripped"
 
     @classmethod
@@ -886,7 +896,9 @@ def _descriptor_number(path: str) -> Optional[int]:
     """The descriptor ``path`` names on Unix (``/dev/stdout`` 1,
     ``/dev/stderr`` 2, ``/dev/fd/N``, ``/proc/self/fd/N``), else None. Such an
     output is written through a duplicate of that descriptor, in place, even
-    when it is a redirected regular file (as the engine does)."""
+    when it is a redirected regular file (as the engine does). N is ASCII
+    digits, at most ``u32::MAX``, as the engine reads it; any other path is an
+    ordinary one."""
     if os.name == "nt":
         return None
     if path in ("/dev/stdout", "/dev/stderr"):
@@ -894,7 +906,10 @@ def _descriptor_number(path: str) -> Optional[int]:
     for prefix in ("/dev/fd/", "/proc/self/fd/"):
         rest = path[len(prefix) :]
         if path.startswith(prefix) and rest.isascii() and rest.isdigit():
-            return int(rest)
+            # Cut before int(), which refuses thousands of digits.
+            digits = rest.lstrip("0") or "0"
+            number = int(digits) if len(digits) <= 10 else 2**32
+            return number if number < 2**32 else None
     return None
 
 
@@ -907,9 +922,88 @@ def _same_file(output: str, source: str) -> bool:
         return False
 
 
+def _about(error: OSError, path: str) -> OSError:
+    """``error`` naming ``path``, what the caller asked for, instead of the
+    temporary file."""
+    return OSError(error.errno, error.strerror, path, getattr(error, "winerror", None))
+
+
+#: The most symbolic links followed in a row (as the engine).
+_MAX_LINKS = 40
+
+
+def _follow_links(path: str) -> str:
+    """``path`` with its final component's symbolic links followed, even a
+    dangling one. Nothing else changes: ``realpath`` would also drop a
+    separator at the end, and ``in.fa/`` is not the file ``in.fa``."""
+    at = path
+    for _ in range(_MAX_LINKS + 1):
+        if not os.path.islink(at):
+            return at
+        at = os.path.join(os.path.dirname(at), os.readlink(at))
+    raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), path)
+
+
+def _random_suffix() -> str:
+    alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+    return "".join(secrets.choice(alphabet) for _ in range(6))
+
+
+def _create_beside(target: str, mode: int) -> Tuple[int, str]:
+    """A new file ``.NAME.fhstrip-XXXXXX`` beside ``target``, open for
+    writing, and its path; 16 names are tried."""
+    directory, base = os.path.split(target)
+    # At most 64 characters and 128 bytes of the name (as the engine does),
+    # so the temporary name stays within NAME_MAX.
+    name = ""
+    for ch in base[:64]:
+        if len(os.fsencode(name + ch)) > 128:
+            break
+        name += ch
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    for _ in range(16):
+        temporary = os.path.join(directory, f".{name}.fhstrip-{_random_suffix()}")
+        try:
+            return os.open(temporary, flags, mode), temporary
+        except FileExistsError:
+            pass
+    raise FileExistsError(
+        errno.EEXIST, "no free name for the temporary file beside it", target
+    )
+
+
+def _sync_directory(target: str) -> None:
+    """Sync ``target``'s directory after a rename, where the system allows
+    it (not on Windows); a failure only weakens durability."""
+    if os.name == "nt":
+        return
+    try:
+        descriptor = os.open(os.path.dirname(target) or ".", os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
+
+
+def _write_existing(path: str, payload: bytes, *, regular: bool) -> None:
+    """Write ``payload`` into the existing file ``path`` itself. It is never
+    created: Linux refuses ``O_CREAT`` on another user's FIFO in ``/tmp``."""
+    flags = os.O_WRONLY | getattr(os, "O_BINARY", 0) | (os.O_TRUNC if regular else 0)
+    with os.fdopen(os.open(path, flags), "wb") as stream:
+        stream.write(payload)
+        if regular:
+            stream.flush()
+            os.fsync(stream.fileno())
+
+
 def _replace(path: str, payload: bytes) -> None:
     """Write ``payload`` to ``path`` the way :meth:`Engine.strip` writes a
-    path output (the same rules as the engine's path-to-path strip).
+    path output (the same rules as the engine's path-to-path strip; specs/021
+    contracts/host-file-safety.md, profile ``replace-or-in-place``).
 
     A symbolic link (even a dangling one) is followed to its final target,
     which is written; the link is kept. A regular target is replaced
@@ -917,10 +1011,6 @@ def _replace(path: str, payload: bytes) -> None:
     permissions, not its owner). Written in place instead: an existing
     non-regular target (a device or FIFO; a FIFO with no reader blocks), and
     an existing target whose directory is not writable."""
-    # Stat the path as given (following links, as open() does) before
-    # resolving anything: an existing non-regular file, including "magic"
-    # links such as /dev/stdout or /proc/self/fd/N whose link text names no
-    # real path, is written through the original path.
     number = _descriptor_number(path)
     if number is not None:
         # A redirected stream (`> file` or `>> file`): written through a
@@ -928,46 +1018,59 @@ def _replace(path: str, payload: bytes) -> None:
         with _Descriptor(number, path) as stream:
             _write_all(stream, payload)
         return
-    try:
-        status = os.stat(path)
-    except FileNotFoundError:
-        status = None
+
+    def status_of(name: str) -> Optional[os.stat_result]:
+        try:
+            return os.stat(name)
+        except FileNotFoundError:
+            return None
+
+    # Stat the path as given (following links, as open() does) before
+    # resolving anything: an existing non-regular file, including "magic"
+    # links such as /proc/self/fd/N of a pipe whose link text names no real
+    # path, is written through the original path.
+    status = status_of(path)
     if status is not None and not stat.S_ISREG(status.st_mode):
-        with open(path, "wb") as stream:
-            stream.write(payload)
+        _write_existing(path, payload, regular=False)
         return
-    target = os.path.realpath(path)
-    directory = os.path.dirname(target)
-    # At most 64 characters and 128 bytes of the name (as the engine does),
-    # so the temporary name stays within NAME_MAX.
-    name = ""
-    for ch in os.path.basename(target)[:64]:
-        if len(os.fsencode(name + ch)) > 128:
-            break
-        name += ch
+    target = _follow_links(path)
+    status = status_of(target)
+    if status is not None and not stat.S_ISREG(status.st_mode):
+        _write_existing(target, payload, regular=False)
+        return
+    if os.path.basename(target) in ("", os.curdir, os.pardir):
+        # `new.fa/` names a directory, and there is none.
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+    # Never set-user-ID, set-group-ID or sticky. Not on Windows, whose only
+    # bit is read-only.
+    mode = None if status is None or os.name == "nt" else status.st_mode & 0o777
     try:
-        descriptor, temporary = tempfile.mkstemp(
-            prefix=f".{name}.", suffix=".fhstrip.tmp", dir=directory
-        )
+        descriptor, temporary = _create_beside(target, 0o666 if mode is None else mode)
     except PermissionError as error:
         if status is None:
-            # Name the output, not the temporary file (as the engine does).
-            raise PermissionError(error.errno, error.strerror, path) from None
-        with open(target, "wb") as stream:
-            stream.write(payload)
+            raise _about(error, path) from None
+        _write_existing(target, payload, regular=True)
         return
+    except OSError as error:
+        raise _about(error, path) from None
     try:
         with os.fdopen(descriptor, "wb") as stream:
+            if mode is not None:
+                os.chmod(temporary, mode)  # os.open() applied the umask
             stream.write(payload)
-        if status is not None:
-            os.chmod(temporary, stat.S_IMODE(status.st_mode))
-        os.replace(temporary, target)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.replace(temporary, target)
+        except OSError as error:
+            raise _about(error, path) from None
     except BaseException:
         try:
             os.unlink(temporary)
         except OSError:
             pass
         raise
+    _sync_directory(target)
 
 
 class _GenomePath(str):
@@ -1108,41 +1211,54 @@ class Engine:
 
     def strip(self, source, *, container: str = "auto", output=None) -> StripResult:
         """Remove the leading FAIR-bioHeaders header block and change nothing
-        else (framing only: the header is not validated).
+        else (framing only: the header is not validated). Input without a
+        header succeeds and comes back whole (``header_lines`` is then 0).
 
-        ``source`` is bytes-like (an :class:`mmap.mmap` counts, and is read
-        from offset 0 whatever its position), a path or a binary file object.
-        gzip/BGZF input is decompressed and the payload is always plain.
+        **Input** (``source``)
 
-        Without ``output`` the payload is returned in
+        - Bytes-like, a path or a binary file object. An :class:`mmap.mmap`
+          counts as bytes-like and is read from offset 0 whatever its
+          position. One other than ``bytes`` (``bytearray``, ``memoryview``,
+          ``mmap``) is copied once first.
+        - gzip/BGZF input is decompressed; the payload is always plain.
+        - A directory and a metadata container raise :class:`ValueError`.
+
+        **Without** ``output`` the payload is returned in
         :attr:`StripResult.payload`. It is buffered whole in memory (roughly
-        twice the payload while it is handed to Python), and a bytes-like
-        source other than ``bytes`` (``bytearray``, ``memoryview``, ``mmap``)
-        is copied once first.
+        twice the payload while it is handed to Python).
 
-        With an ``output`` path the result is all-or-nothing: the payload
-        goes to a temporary file beside it that replaces it only on success,
-        so a rejection or failure leaves no partial or stray file and an
-        existing output untouched (``written_bytes`` is then 0). This needs
-        write access to the output's directory; the output keeps its
-        permissions but not its owner, and other hard links to it keep the
-        old content. A symbolic-link output (even a dangling one) is followed
-        and its target written; the link is kept. Written in place instead,
-        and not all-or-nothing: an existing non-regular output (``/dev/null``,
-        a FIFO, which blocks until a reader opens it) and an existing output
-        whose directory is not writable. An output that is the input itself
-        (same path, hard or symbolic link), a directory input and a metadata
-        container raise :class:`ValueError`. For a bytes-like or file-object
-        source with an output path, the payload is buffered and then written
-        by the same rules.
+        **With an** ``output`` **path** the result is all-or-nothing:
 
-        With a writable binary file object as ``output`` the payload is
-        streamed into it; a late header line rejected after payload bytes
-        were written leaves them there (``written_bytes`` counts them).
+        - The payload goes to a temporary file beside the output that replaces
+          it only on success, so a rejection or failure leaves no partial or
+          stray file and an existing output untouched (``written_bytes`` is
+          then 0). This needs write access to the output's directory.
+        - The output keeps its permissions (not set-user-ID, set-group-ID or
+          sticky) but not its owner, and other hard links to it keep the old
+          content.
+        - A symbolic link (even a dangling one) is followed and its target
+          written; the link is kept.
+        - An output that is the ``source`` path itself (same path, hard or
+          symbolic link) raises :class:`ValueError`.
+        - From a bytes-like or file-object source the payload is buffered,
+          then written by the same rules.
 
-        Engine work on bytes and paths runs without the GIL; streaming from or
-        to Python file objects holds it, since each read and write calls into
-        Python.
+        Written in place instead, and **not** all-or-nothing:
+
+        - an existing non-regular output (``/dev/null``; a FIFO, which blocks
+          until a reader opens it);
+        - an existing output whose directory is not writable;
+        - a descriptor path (``/dev/stdout``, ``/dev/fd/N``), at the
+          descriptor's position.
+
+        **With a writable binary file object** as ``output`` the payload is
+        streamed into it (from a bytes-like source: buffered, then written).
+        A late header line rejected after payload bytes were streamed leaves
+        them there (``written_bytes`` counts them).
+
+        **Threads**: engine work on bytes and paths runs without the GIL;
+        streaming from or to Python file objects holds it, since each read and
+        write calls into Python.
         """
         if isinstance(source, mmap.mmap):
             source = memoryview(source)
@@ -1152,30 +1268,30 @@ class Engine:
             )
             return self._deliver(StripResult._from_native(raw), output)
         is_path = isinstance(source, (str, os.PathLike))
+        if is_path:
+            source = os.fsdecode(source)
         out_path = isinstance(output, (str, os.PathLike))
-        number = _descriptor_number(os.fspath(output)) if out_path else None
+        if out_path:
+            output = os.fsdecode(output)
+        number = _descriptor_number(output) if out_path else None
         if is_path and number is not None:
             # Through this process's own duplicate of the descriptor (the
             # engine refuses numbers other than 1 and 2 by path).
             if os.path.isdir(source):
-                raise ValueError(f"input {os.fspath(source)} is a directory")
-            if _same_file(os.fspath(output), os.fspath(source)):
+                raise ValueError(f"input {source} is a directory")
+            if _same_file(output, source):
                 raise ValueError(
-                    f"output {os.fspath(output)} is the input file; it would be "
+                    f"output {output} is the input file; it would be "
                     "truncated before it is read"
                 )
             with open(source, "rb") as stream:
-                with _Descriptor(number, os.fspath(output)) as sink:
+                with _Descriptor(number, output) as sink:
                     return StripResult._from_native(
                         self._native.strip_stream(container, stream, sink)
                     )
         if is_path and (output is None or out_path):
             return StripResult._from_native(
-                self._native.strip_path(
-                    container,
-                    os.fspath(source),
-                    os.fspath(output) if out_path else None,
-                )
+                self._native.strip_path(container, source, output)
             )
         if is_path:
             with open(source, "rb") as stream:
@@ -1199,7 +1315,7 @@ class Engine:
         if output is None or not result.stripped:
             return result
         if isinstance(output, (str, os.PathLike)):
-            _replace(os.fspath(output), result.payload)
+            _replace(os.fsdecode(output), result.payload)
         else:
             _write_all(output, result.payload)
         return StripResult(
@@ -1318,37 +1434,36 @@ class Engine:
         if isinstance(metadata, mmap.mmap):
             metadata = memoryview(metadata)
         meta_is_path = isinstance(metadata, (str, os.PathLike))
+        if meta_is_path:
+            metadata = os.fsdecode(metadata)
+        out_is_path = isinstance(output, (str, os.PathLike))
+        if out_is_path:
+            output = os.fsdecode(output)
         if meta_is_path and os.path.isdir(metadata):
-            raise ValueError(f"input {os.fspath(metadata)} is a directory")
+            raise ValueError(f"input {metadata} is a directory")
         if isinstance(sequence, (str, os.PathLike)):
-            meta = (
-                os.fspath(metadata) if meta_is_path else _buffer(metadata, "metadata")
-            )
-            source = os.fspath(sequence)
-            number = (
-                _descriptor_number(os.fspath(output))
-                if isinstance(output, (str, os.PathLike))
-                else None
-            )
+            meta = metadata if meta_is_path else _buffer(metadata, "metadata")
+            source = os.fsdecode(sequence)
+            number = _descriptor_number(output) if out_is_path else None
             if number is not None:
                 # Through this process's own duplicate of the descriptor, as
                 # the buffer form writes it (the engine refuses numbers other
                 # than 1 and 2 by path).
                 for source_path in ([meta] if meta_is_path else []) + [source]:
-                    if _same_file(os.fspath(output), source_path):
+                    if _same_file(output, source_path):
                         raise ValueError("Output must differ from the input files")
-                with _Descriptor(number, os.fspath(output)) as stream:
+                with _Descriptor(number, output) as stream:
                     raw = self._native.combine_stream(
                         metadata_container, meta, container, source, stream
                     )
                 return CombineResult._from_native(raw)
-            if output is None or isinstance(output, (str, os.PathLike)):
+            if output is None or out_is_path:
                 raw = self._native.combine_path(
                     metadata_container,
                     meta,
                     container,
                     source,
-                    os.fspath(output) if output is not None else None,
+                    output,
                 )
             elif hasattr(output, "write"):
                 raw = self._native.combine_stream(
@@ -1359,14 +1474,11 @@ class Engine:
                     "output must be a path or a writable binary file object"
                 )
             return CombineResult._from_native(raw)
-        out_is_path = isinstance(output, (str, os.PathLike))
         if output is not None and not out_is_path and not hasattr(output, "write"):
             raise TypeError("output must be a path or a writable binary file object")
         metadata_stat = None
         if meta_is_path:
-            if isinstance(output, (str, os.PathLike)) and _same_file(
-                os.fspath(output), os.fspath(metadata)
-            ):
+            if out_is_path and _same_file(output, metadata):
                 raise ValueError("Output must differ from the input files")
             with open(metadata, "rb") as stream:
                 if out_is_path:
@@ -1382,15 +1494,14 @@ class Engine:
         if output is None or not result.written:
             return result
         if out_is_path:
-            path = os.fspath(output)
             if metadata_stat is not None:
                 try:
-                    same = os.path.samestat(metadata_stat, os.stat(path))
+                    same = os.path.samestat(metadata_stat, os.stat(output))
                 except FileNotFoundError:
                     same = False
                 if same:
                     raise ValueError("Output must differ from the input files")
-            _replace(path, result.output)
+            _replace(output, result.output)
         else:
             _write_all(output, result.output)
         return CombineResult(
