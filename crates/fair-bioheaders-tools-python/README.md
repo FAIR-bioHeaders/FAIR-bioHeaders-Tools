@@ -290,8 +290,8 @@ with engine.migrate_path("genome.fa.gz", "genome.v1.fa", label="genome.v1.fa",
   safe route for a file. `source` names the ledger in messages.
 - `migrate_check_paths(input, output=None, report=None, ledgers=(),
   patch=None, *, engine=None)` refuses named paths that are the same file
-  (`same-file`: by device and inode on Unix; on Windows by canonical path,
-  so a hard link to the input is not caught there, an open gap of M13.1;
+  (`same-file`: by device and inode on Unix, by volume serial number and
+  file index on Windows, so a hard link to the input is caught on both;
   for new names by NFC and case folding) and report or ledger targets that
   are not regular files or new paths (`bad-options`). Call it before
   anything else and again before each later commit; `migrate_path` calls it

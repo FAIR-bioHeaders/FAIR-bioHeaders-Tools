@@ -306,9 +306,8 @@ the merge command to a maintainer.
   scalars up to `metadata_bytes` (a ledger is exempt from `scalar_bytes`, M12); 10,000 entries
   read. The exact limits are David's to set. (8) `check_paths` folds case by NFC, then
   `to_uppercase().to_lowercase()` (`std` has no full Unicode case folding; this covers `ß`/`SS`
-  and the final sigma), and on non-Unix hosts compares canonical paths: the Windows volume
-  serial number and file index are not in stable `std` (a `windows-sys` dependency or a later
-  `std` is needed). On Windows `AtomicOutput` does not clear a read-only target's attribute:
+  and the final sigma), and compared canonical paths on non-Unix hosts; since spec 021 (D1, T064 to T066) Windows
+  compares the volume serial number and file index. On Windows `AtomicOutput` does not clear a read-only target's attribute:
   the rename over it fails as an I/O error and the target is kept (replacing a file its owner
   marked read-only is refused, not forced). (9) The `Migration` struct of M13.1 lacks `container`, `compression` and
   `operations_applied`, which M9 writes; P8 keeps them crate-private for P9 to settle.
@@ -364,8 +363,8 @@ the merge command to a maintainer.
     bounded read limits specified (M8, M12) and tested at and over each.
   - [x] (8) NFC and conservative collision checks; exact folding documented (M13.1);
     platform tests (a folding-file-system probe test; `cfg(windows)` read-only target test,
-    not run on this Linux host). Open gap kept: the Windows file identity is the canonical
-    path (no volume serial and file index in stable `std`).
+    not run on this Linux host). The gap kept then, the Windows file identity by
+    canonical path, is closed by spec 021 (D1, T064 to T066): volume serial and file index.
   - [x] (9) `container`, `compression`, `operations_applied` crate-private again (with
     `Compression`); the M9 document is unchanged. **Public API change.**
   - [x] (10) Null error `source` when unavailable; known source identity kept. Code matched

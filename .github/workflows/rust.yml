@@ -157,15 +157,12 @@ jobs:
           path: target/receipts/
 
   test-windows:
-    # The engine's tests on Windows (specs/021 research R-08, R-13). Not
-    # gating and not in rust-ok yet: the suite had never run on Windows, and
-    # specs/021-shared-binding-layer/windows-triage.md lists what fails and
-    # which pull request fixes it. PR-17 makes this lane gating.
-    name: test (windows-2025, not gating)
+    # The engine's tests on Windows (specs/021 research R-08, R-13); what
+    # failed at first is in specs/021-shared-binding-layer/windows-triage.md.
+    name: test (windows-2025)
     needs: changes-engine
     if: needs.changes-engine.outputs.changed == 'true'
     runs-on: windows-2025
-    continue-on-error: true
     timeout-minutes: 60
     defaults:
       run:
@@ -196,7 +193,7 @@ jobs:
           done
       - name: Toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
-      - name: Tests (every failure is listed, for the triage)
+      - name: Tests (every failure is listed)
         env:
           FH_REQUIRE_CORPUS: '1'
           # The summary's patterns do not match coloured `error` lines.
@@ -208,7 +205,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "### Engine tests on Windows (not gating)"
+            echo "### Engine tests on Windows"
             echo '```'
             grep -E "^(test .* FAILED|test result:|error)|process didn't exit successfully" "$RUNNER_TEMP/windows-tests.txt" || echo "no test output"
             echo '```'
@@ -369,14 +366,14 @@ jobs:
 
   rust-ok:
     # The required check for the merge queue: one stable name that reports
-    # on every pull request and merge group. supplemental-cargo-vet, the
-    # fuzz jobs and test-windows stay report-only and are not needed here.
+    # on every pull request and merge group. supplemental-cargo-vet and
+    # the fuzz jobs stay report-only and are not needed here.
     name: rust-ok
     if: always()
     permissions:
       contents: read
       pull-requests: read # gh pr view (live draft state)
-    needs: [changes, test, alpine, msrv, deny, header]
+    needs: [changes, changes-engine, test, test-windows, alpine, msrv, deny, header]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -387,6 +384,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           PAYLOAD_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
           CHANGED: ${{ needs.changes.outputs.changed }}
+          ENGINE_CHANGED: ${{ needs.changes-engine.outputs.changed }}
         run: |
           # The live draft state, not the event payload's: re-running a run
           # from while the pull request was a draft must not pass with the
@@ -400,11 +398,15 @@ jobs:
               echo "::warning::could not read the live draft state of #$PR; using the event payload ($PAYLOAD_DRAFT)"
             fi
           fi
-          echo "draft: $DRAFT (payload: $PAYLOAD_DRAFT), code changed: $CHANGED"
+          echo "draft: $DRAFT (payload: $PAYLOAD_DRAFT), code changed: $CHANGED, engine changed: $ENGINE_CHANGED"
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           # Skipped is accepted only where it is on purpose: a documentation-only
-          # change, or the heavy lanes of a draft pull request. Anywhere else
+          # change, the heavy lanes of a draft pull request, or the Windows
+          # lane of a change that does not touch the engine. Anywhere else
           # every job must pass. (A job skipped because a job it needs failed
           # is caught by that failure, which is also in the list.)
-          echo "$NEEDS" | jq -e --arg draft "$DRAFT" --arg changed "$CHANGED" \
-            '.changes.result == "success" and all(.[]; .result == "success" or (.result == "skipped" and ($draft == "true" or $changed == "false")))' > /dev/null
+          echo "$NEEDS" | jq -e --arg draft "$DRAFT" --arg changed "$CHANGED" --arg engine "$ENGINE_CHANGED" \
+            '.changes.result == "success" and .["changes-engine"].result == "success"
+             and all(to_entries[]; .value.result == "success" or (.value.result == "skipped" and
+               (if .key == "test-windows" then $engine == "false"
+                else $draft == "true" or $changed == "false" end)))' > /dev/null
