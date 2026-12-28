@@ -2118,6 +2118,8 @@ async function finalTarget(node, p, name) {
     // Not `path.join`, which would collapse a `..` of the link's text.
     at = path.isAbsolute(to) ? to : `${dir}${path.sep}${to}`;
     written = path.isAbsolute(to) ? to : written.slice(0, written.length - base.length) + to;
+    // A link's text can name a directory too (`new.fa/`).
+    if (!(await isDirectory(node, at))) notADirectoryName(node, at, `the file ${name} links to`);
   }
   throw new FhError(6, `${name}: too many levels of symbolic links`);
 }
@@ -2138,11 +2140,14 @@ async function descriptorEntry(node, p) {
 }
 
 // A path that ends in a separator names a directory. As an output it is an
-// I/O error, as the system's rename makes it for the engine: `node:path`
-// would drop the separator, and `in.fa/`, which `stat` does not find, would
-// then replace `in.fa`.
+// I/O error, as in the engine: `node:path` would drop the separator, and
+// `in.fa/`, which `stat` does not find, would then replace `in.fa`.
 function notADirectoryName(node, p, name) {
   if ((node.windows ? /[\\/]$/ : /\/$/).test(p)) throw new FhError(6, `${name} names a directory, and there is none: nothing was written`);
+}
+
+async function isDirectory(node, p) {
+  return await node.fs.stat(node.sys(p)).then((st) => st.isDirectory(), () => false);
 }
 
 // Whether a written role's path, whose links end at `resolved`, names an
@@ -2302,7 +2307,7 @@ async function checkedPaths(node, paths, what) {
   for (const r of roles) {
     r.id = await pathIdentity(node, r.at, r.name);
     if (r.role === "input" || r.role === "patch") continue;
-    if (!r.id.exists) notADirectoryName(node, r.at, `the ${r.role} ${r.name}`);
+    if (!r.id.exists || r.id.regular) notADirectoryName(node, r.at, `the ${r.role} ${r.name}`);
     if (await namesDescriptor(node, r.at, r.id.exists ? await finalTarget(node, r.at, r.name) : r.id.at)) {
       throw new FhError(3, `the ${r.role} ${r.name} is an open descriptor, not a regular file`, "bad-options");
     }
@@ -2350,7 +2355,8 @@ export class AtomicOutput {
     const { fs, path } = node;
     const name = shown(target);
     const given = ownPath(node, target, "AtomicOutput.create: target");
-    if (!(await pathIdentity(node, given, name)).exists) notADirectoryName(node, given, `the output ${name}`);
+    const id = await pathIdentity(node, given, name);
+    if (!id.exists || id.regular) notADirectoryName(node, given, `the output ${name}`);
     const at = await finalTarget(node, given, name);
     if (await namesDescriptor(node, given, at)) {
       throw new FhError(3, `the output ${name} is an open descriptor, not a regular file`, "bad-options");

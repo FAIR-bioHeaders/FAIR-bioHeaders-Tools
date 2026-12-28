@@ -10,7 +10,9 @@
 #[path = "file_safety_cases/mod.rs"]
 mod cases;
 
-use cases::{Entry, Outcome, Scratch, applicable, differences, path, set_up, text, tree};
+use cases::{
+    Entry, Outcome, Scratch, applicable, differences, path, set_up, symlink, tag_holds, text, tree,
+};
 use fair_bioheaders_tools::migrate::{
     AtomicOutput, MigrateError, MigrateOptions, MigratePaths, MigrateStatus, UsageCode, check_paths,
 };
@@ -350,28 +352,56 @@ fn perform(
     }
 }
 
-/// An output that ends in a separator names a directory: the rename onto it
-/// fails, and the file before the separator stays (the Node host replaced it).
+/// FS-1: a written path that ends in a separator names a directory. With
+/// none there it is an I/O error, and the file before the separator is
+/// neither replaced nor created (Windows' own rename drops the separator).
 #[test]
 fn an_output_that_ends_in_a_separator_replaces_nothing() {
     let scratch = Scratch::new("separator");
     let input = scratch.0.join("in.fa");
     std::fs::write(&input, MIGRATES).unwrap();
+    std::fs::write(scratch.0.join("out.fa"), "before").unwrap();
+    let mut names = vec!["in.fa/", "out.fa/", "new.fa/", "new.fa//"];
+    if cfg!(windows) {
+        names.extend(["out.fa\\", "new.fa\\"]);
+    }
+    if tag_holds("needs-symlink-privilege") {
+        let end = std::path::MAIN_SEPARATOR;
+        let to_new = format!("new.fa{end}");
+        symlink(Path::new(&to_new), &scratch.0.join("to-new")).unwrap();
+        symlink(Path::new("out.fa"), &scratch.0.join("to-out")).unwrap();
+        names.extend(["to-new", "to-out/"]);
+    }
     let before = tree(&scratch.0);
-    for name in ["in.fa/", "new.fa/"] {
+    let engine = Engine::new().unwrap();
+    let record = engine.read_metadata(Container::Fasta, MIGRATES).unwrap();
+    for name in names {
         let output = scratch.0.join(name);
         let mut paths = MigratePaths::new(&input);
         paths.output = Some(output.clone());
-        let engine = Engine::new().unwrap();
         let migrated = engine
             .migrate_path(Container::Fasta, &paths, &MigrateOptions::default())
             .and_then(|pending| pending.commit());
-        assert!(migrated.is_err(), "{name}");
+        let mut report = MigratePaths::new(&input);
+        report.report = Some(output.clone());
         let stripped = engine.strip_path(Container::Fasta, &input, &output);
-        assert!(stripped.is_err(), "{name}");
-        let record = engine.read_metadata(Container::Fasta, MIGRATES).unwrap();
         let combined = engine.combine_path(&record, &input, Container::Fasta, &output, &[]);
-        assert!(combined.is_err(), "{name}");
+        let outcomes = [
+            migrate_outcome(migrated.map(|_| "ok")),
+            migrate_outcome(check_paths(&report).map(|()| "ok")),
+            migrate_outcome(AtomicOutput::create(&output).map(|_| "ok")),
+            match stripped {
+                Err(StripError::Engine(e)) => engine_outcome(&e),
+                other => Outcome::new(format!("{other:?}")),
+            },
+            match combined {
+                Err(CombineError::Engine(e)) => engine_outcome(&e),
+                other => Outcome::new(format!("{other:?}")),
+            },
+        ];
+        for outcome in outcomes {
+            assert_eq!(outcome.result, "io", "{name}");
+        }
         assert!(tree(&scratch.0) == before, "{name}");
     }
 }
