@@ -11,7 +11,8 @@ files runs the same cases. This page says how a runner reads one.
    and joined as written (`..` is not collapsed). An `{"absolute": ...}` name is used as it is.
 2. Note every file's bytes, mode and link text: `unchanged` compares with this.
 3. Make the call, with the `hook` at its moment (FS-7) when there is one. A replaced input is a new
-   file with the same bytes, renamed over the input.
+   file with the same bytes, renamed over the input (on Windows after the old one is moved away:
+   nothing is renamed over an open file there).
 4. Compare the result, the roles (in any order) and the `fs` assertions. Whatever the case says, no
    temporary file may be left anywhere in the directory.
 

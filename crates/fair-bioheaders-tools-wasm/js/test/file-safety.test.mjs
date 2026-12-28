@@ -60,7 +60,8 @@ function replaceInput(input, bytes) {
 const linkText = (name) => (typeof name === "string" ? (windows ? name.replaceAll("/", "\\") : name) : name.absolute);
 
 async function scratch(fn) {
-  const dir = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), "fh-safety-js-"));
+  // `native` also writes out a short Windows name (`RUNNER~1`), as the host does.
+  const dir = fs.mkdtempSync(join(fs.realpathSync.native(tmpdir()), "fh-safety-js-"));
   try {
     return await fn(dir);
   } finally {

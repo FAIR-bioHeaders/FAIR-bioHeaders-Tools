@@ -2261,7 +2261,8 @@ async function pathIdentity(node, p, name) {
 // 22.16, 23.1 and later, 24.0 and 24.1) read the device of a path's `stat` from
 // the wrong field (0, or a part of the file's id), so it differs from the same
 // file's `fstat`; a volume that gives no number has 0. The file index alone
-// decides then: the same index on another volume is refused, never overwritten.
+// decides then: the same index on another volume is refused, never overwritten
+// (such as two new files of one name in the roots of two drives).
 function sameInode(a, b) {
   if (a.ino !== b.ino) return false;
   if (a.dev === b.dev) return true;

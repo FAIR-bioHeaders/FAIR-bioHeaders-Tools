@@ -516,30 +516,30 @@ jobs:
           export FH_WASM_MODULE="$(cygpath -m "$GITHUB_WORKSPACE")/target/wasm-out/fhcore_wasm.wasm"
           node --test "$CRATE/js/test/file-safety.test.mjs"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: always()
+        if: ${{ !cancelled() }}
         with:
           # The last 22 with libuv 1.50, whose `stat` and `fstat` disagree on
           # the device (js/index.js, sameInode).
           node-version: '22.16.0'
       - name: Node 22.16
-        if: always()
+        if: ${{ !cancelled() }}
         run: *windows-node
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: always()
+        if: ${{ !cancelled() }}
         with:
           node-version: '24'
       - name: Node 24
-        if: always()
+        if: ${{ !cancelled() }}
         run: *windows-node
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        if: always()
+        if: ${{ !cancelled() }}
         with:
           distribution: temurin
           java-version: '17'
           cache: ${{ inputs.release-version == '' && 'maven' || '' }}
           cache-dependency-path: ${{ env.CRATE }}/java/pom.xml
       - name: Java 17
-        if: always()
+        if: ${{ !cancelled() }}
         working-directory: ${{ env.CRATE }}/java
         run: |
           mvn -B -ntp test -Dtest=FileSafetyTest -Dfhcore.require=true \
