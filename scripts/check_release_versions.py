@@ -58,28 +58,33 @@ def check(root: Path, tag: str | None = None) -> list[str]:
     # retained toolkit and its optional vX.Y.Z tag stay independent.
     engine = tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["package"]
     citation = (root / "CITATION.cff").read_text()
+
     # CI runs before dependencies are installed. Require single-line,
     # top-level scalars, excluding nested keys in preferred-citation.
+    def scalar(key: str) -> str | None:
+        lines = re.findall(rf"^{key}:(.*)$", citation, re.M)
+        if len(lines) != 1:
+            return None
+        # A comment starts after whitespace outside the scalar. None of
+        # these fields allows embedded quotes or a literal hash.
+        match = re.fullmatch(
+            r"""[ \t]+(['"]?)([^'"#]+?)\1(?:[ \t]+#.*)?[ \t]*""", lines[0]
+        )
+        return match[2] if match else None
+
     for key, expected in {
         "title": "FAIR-bioHeaders Tools",
         "doi": "10.5281/zenodo.6762547",
         "version": f"core-v{engine['version']}",
     }.items():
-        values = re.findall(rf"^{key}: +(.*?) *$", citation, re.M)
-        if len(values) != 1 or values[0] not in (
-            expected,
-            f"'{expected}'",
-            f'"{expected}"',
-        ):
+        if scalar(key) != expected:
             problems.append(f"CITATION.cff {key} must be {expected}")
-    dates = re.findall(
-        r"^date-released: *(['\"]?)(\d{4}-\d{2}-\d{2})\1 *$", citation, re.M
-    )
-    if len(dates) != 1:
+    date = scalar("date-released")
+    if date is None or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
         problems.append("CITATION.cff requires one explicit release date")
     else:
         try:
-            datetime.date.fromisoformat(dates[0][1])
+            datetime.date.fromisoformat(date)
         except ValueError:
             problems.append("CITATION.cff release date is not a calendar date")
     readme = re.search(

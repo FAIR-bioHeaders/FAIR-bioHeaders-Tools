@@ -152,3 +152,27 @@ def test_quoted_citation_dates_are_allowed(release, quote):
         target.read_text().replace("2026-11-19", quote + "2026-11-19" + quote)
     )
     assert invoke(release).returncode == 0
+
+
+def test_citation_trailing_comments_preserve_values(release):
+    target = release / "CITATION.cff"
+    text = target.read_text()
+    for scalar in (
+        "FAIR-bioHeaders Tools",
+        "10.5281/zenodo.6762547",
+        "core-v0.9.0",
+        "2026-11-19",
+    ):
+        text = text.replace(scalar, f"{scalar}  # release metadata")
+    target.write_text(text.replace("core-v0.9.0", '"core-v0.9.0"'))
+    result = invoke(release)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("suffix", ["#literal", " extra # comment"])
+def test_citation_comment_cannot_hide_wrong_doi(release, suffix):
+    target = release / "CITATION.cff"
+    target.write_text(target.read_text().replace("6762547", "6762547" + suffix))
+    result = invoke(release)
+    assert result.returncode == 1
+    assert "CITATION.cff doi must be" in result.stderr
