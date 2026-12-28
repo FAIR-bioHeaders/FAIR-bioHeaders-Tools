@@ -5,10 +5,14 @@
 package io.github.fairbioheaders.core;
 
 import java.io.IOException;
+import java.math.BigInteger;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.NotDirectoryException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.List;
@@ -22,8 +26,20 @@ import java.util.Locale;
 public final class FhMigratePaths {
     private FhMigratePaths() {}
 
-    private record Named(String role, Path path, Path at, boolean exists, Object key, boolean regular,
-            Object parent, String name) {}
+    /** As the engine's {@code MAX_LINKS}: this many links in a row are followed. */
+    private static final int MAX_LINKS = 40;
+
+    /**
+     * A named path. {@code attributes} of an existing file; for a new one, {@code at} the path a
+     * write would create, {@code parent} its directory (null when there is none) and {@code name}
+     * its folded name.
+     */
+    private record Named(String role, Path path, BasicFileAttributes attributes, Path at, Path parent,
+            String name) {
+        boolean written() {
+            return !role.equals("input") && !role.equals("patch");
+        }
+    }
 
     /**
      * Check the named paths of one migrate call; any of them may be null ({@code ledgers} may be
@@ -32,8 +48,10 @@ public final class FhMigratePaths {
      * Files#isSameFile}, so hard links and symbolic links are caught), two new paths by their
      * resolved parent directory and their name folded (NFC, upper case, lower case, NFC: {@code
      * New.fa} and {@code new.fa} collide on every system), a final symbolic link resolved first
-     * even when it dangles. An output, report or ledger that exists and is not a regular file is
-     * code 3 with reason {@code "bad-options"}. Call it before anything else and again before each
+     * even when it dangles. An output, report or ledger that exists and is not a regular file, that
+     * names an open descriptor ({@code /dev/stdout}, {@code /dev/fd/N}), or whose name this JVM
+     * cannot decode exactly (bytes that are not in its file name encoding) is code 3 with reason
+     * {@code "bad-options"}. Ledgers are numbered from 1 in messages. Call it before anything else and again before each
      * later commit: what stays racy is another process replacing a path between a check and the
      * write that follows.
      *
@@ -41,18 +59,28 @@ public final class FhMigratePaths {
      */
     public static void check(Path input, Path output, Path report, List<Path> ledgers, Path patch)
             throws IOException {
+        checked(input, output, report, ledgers, patch);
+    }
+
+    /** {@link #check}, returning the input's attributes as it saw them (null: there is none). */
+    static BasicFileAttributes checked(Path input, Path output, Path report, List<Path> ledgers, Path patch)
+            throws IOException {
         List<Named> named = new ArrayList<>();
         add(named, "input", input);
         add(named, "output", output);
         add(named, "report", report);
         if (ledgers != null) {
             for (int i = 0; i < ledgers.size(); i++) {
-                add(named, "ledger " + i, ledgers.get(i));
+                add(named, "ledger " + (i + 1), ledgers.get(i));
             }
         }
         add(named, "patch", patch);
         for (Named n : named) {
-            if (n.exists() && !n.regular() && !n.role().equals("input") && !n.role().equals("patch")) {
+            if (!n.written()) {
+                continue;
+            }
+            writable("the " + n.role() + " " + n.path(), n.path(), n.attributes() == null ? n.at() : finalTarget(n.path()));
+            if (n.attributes() != null && !n.attributes().isRegularFile()) {
                 throw new FhException(3, "the " + n.role() + " " + n.path() + " is not a regular file", "bad-options");
             }
         }
@@ -66,6 +94,7 @@ public final class FhMigratePaths {
                 }
             }
         }
+        return named.isEmpty() || !named.get(0).role().equals("input") ? null : named.get(0).attributes();
     }
 
     /** {@code check(input, output, null, List.of(), null)}. */
@@ -80,64 +109,126 @@ public final class FhMigratePaths {
         // An existing file by the attributes of the path as given (the system follows its links
         // and reads its "..", so other/link/../in.fa is the file the kernel opens), never a path
         // rewritten first.
-        java.nio.file.attribute.BasicFileAttributes attrs = null;
         try {
-            attrs = Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes.class);
+            named.add(new Named(role, p, Files.readAttributes(p, BasicFileAttributes.class), null, null, null));
+            return;
         } catch (NoSuchFileException | NotDirectoryException e) {
-            attrs = null;
+            // A new path.
         } catch (IOException e) {
             throw new FhException(6, "cannot read " + p + ": " + e, e);
         }
-        if (attrs != null) {
-            named.add(new Named(role, p, p, true, attrs.fileKey(), attrs.isRegularFile(), null, null));
-            return;
-        }
         Path at = finalTarget(p);
-        Path parent = at.getParent();
-        Object parentKey = null;
-        if (parent != null && Files.isDirectory(parent)) {
-            Object key = Files.readAttributes(parent, java.nio.file.attribute.BasicFileAttributes.class).fileKey();
-            parentKey = key != null ? key : parent.toRealPath();
-        }
-        Path file = at.getFileName();
-        named.add(new Named(role, p, at, false, null, false, parentKey, fold(file == null ? "" : file.toString())));
+        Path parent = at.toAbsolutePath().getParent();
+        named.add(new Named(role, p, null, at, parent != null && Files.isDirectory(parent) ? parent : null,
+                fold(name(at))));
+    }
+
+    /** The last name of {@code p}, empty when it has none. */
+    static String name(Path p) {
+        Path name = p.getFileName();
+        return name == null ? "" : name.toString();
     }
 
     /**
-     * {@code p} absolute, its final component resolved while it is a symbolic link (even a
-     * dangling one: it names the file a write would create), in a directory the system resolved
-     * ({@link Path#toRealPath}). A {@code ..} is never collapsed lexically: {@code link/..} is the
-     * link target's parent, as the kernel reads it. A directory that does not exist is left as
-     * written: nothing can be created there.
+     * Refuse a written role that names an open descriptor, whatever is behind it (a redirected
+     * file would be replaced under the process that has it open), or whose name is not exact as a
+     * string: two such names could look equal (FS-3 and FS-9 of specs/021
+     * contracts/host-file-safety.md).
+     */
+    static void writable(String what, Path p, Path resolved) throws IOException {
+        if (!resolved.getFileSystem().getPath(resolved.toString()).equals(resolved)) {
+            throw new FhException(3, what + " has a name that this JVM cannot decode exactly", "bad-options");
+        }
+        if (namesDescriptor(p, resolved)) {
+            throw new FhException(3, what + " is an open descriptor, not a regular file", "bad-options");
+        }
+    }
+
+    private static boolean namesDescriptor(Path p, Path resolved) {
+        if (Files.getFileAttributeView(p, PosixFileAttributeView.class) == null) {
+            return false; // Windows
+        }
+        Path at = p;
+        for (int hops = 0; hops <= MAX_LINKS; hops++) {
+            if (descriptorEntry(at)) {
+                return true;
+            }
+            try {
+                at = at.resolveSibling(Files.readSymbolicLink(at));
+            } catch (IOException | UnsupportedOperationException e) {
+                break;
+            }
+        }
+        // Any other link the kernel follows although its text names nothing.
+        return Files.exists(p) && !Files.exists(resolved, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    /**
+     * Whether {@code p} itself, before any link in its final component is followed, is an entry
+     * for an open descriptor: {@code /dev/stdout}, {@code /dev/fd/N}, {@code /proc/PID/fd/N}, in
+     * any spelling of the directory (the engine's {@code descriptor_entry}). N is ASCII digits, at
+     * most 2^32 - 1.
+     */
+    private static boolean descriptorEntry(Path p) {
+        String name = name(p);
+        boolean number = name.matches("[0-9]+") && new BigInteger(name).bitLength() <= 32;
+        if (!number && !name.equals("stdin") && !name.equals("stdout") && !name.equals("stderr")) {
+            return false;
+        }
+        Path parent = p.toAbsolutePath().getParent();
+        if (parent == null) {
+            return false;
+        }
+        if (entries(parent.toString(), number)) {
+            return true;
+        }
+        try {
+            return entries(parent.toRealPath().toString(), number);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static boolean entries(String directory, boolean number) {
+        return number ? directory.equals("/dev/fd") || directory.matches("/proc/(.*/)?fd") : directory.equals("/dev");
+    }
+
+    /**
+     * {@code p} with its final component resolved while it is a symbolic link (even a dangling
+     * one: it names the file a write would create), in a directory the system resolved ({@link
+     * Path#toRealPath}). A {@code ..} is never collapsed lexically: {@code link/..} is the link
+     * target's parent, as the kernel reads it. With a directory that does not exist the path is
+     * left as written: nothing can be created there.
      */
     static Path finalTarget(Path p) throws IOException {
         Path at = p.toAbsolutePath();
+        Path written = p;
         try {
-            for (int hops = 0; hops < 40; hops++) {
+            for (int hops = 0; hops <= MAX_LINKS; hops++) {
                 Path name = at.getFileName();
                 Path parent = at.getParent();
                 if (name == null || parent == null || name.toString().equals(".") || name.toString().equals("..")) {
                     try {
                         return at.toRealPath();
                     } catch (NoSuchFileException | NotDirectoryException e) {
-                        return at.normalize();
+                        return written;
                     }
                 }
                 Path dir;
                 try {
                     dir = parent.toRealPath();
                 } catch (NoSuchFileException | NotDirectoryException e) {
-                    return at.normalize();
+                    return written;
                 }
                 at = dir.resolve(name);
                 if (!Files.isSymbolicLink(at)) {
                     return at;
                 }
                 // Path.resolve keeps a ".." of the link's text for the next round's toRealPath.
-                at = dir.resolve(Files.readSymbolicLink(at));
+                Path to = Files.readSymbolicLink(at);
+                at = dir.resolve(to);
+                written = written.resolveSibling(to);
             }
-        } catch (FhException e) {
-            throw e;
         } catch (IOException e) {
             throw new FhException(6, "cannot read " + p + ": " + e, e);
         }
@@ -150,22 +241,30 @@ public final class FhMigratePaths {
     }
 
     private static boolean same(Named a, Named b) throws IOException {
-        if (a.exists() != b.exists()) {
+        if ((a.attributes() == null) != (b.attributes() == null)) {
             return false;
         }
-        if (a.exists()) {
-            if (a.key() != null && b.key() != null) {
-                return a.key().equals(b.key());
-            }
-            try {
-                return Files.isSameFile(a.at(), b.at());
-            } catch (NoSuchFileException | NotDirectoryException e) {
-                return false;
-            }
+        if (a.attributes() != null) {
+            return sameFile(a.path(), a.attributes(), b.path(), b.attributes());
         }
         if (a.parent() == null || b.parent() == null) {
             return a.at().equals(b.at());
         }
-        return a.parent().equals(b.parent()) && a.name().equals(b.name());
+        return a.name().equals(b.name())
+                && sameFile(a.parent(), Files.readAttributes(a.parent(), BasicFileAttributes.class), b.parent(),
+                        Files.readAttributes(b.parent(), BasicFileAttributes.class));
+    }
+
+    /** By file key (device and inode); where there is none (Windows) by the system (FS-10). */
+    private static boolean sameFile(Path a, BasicFileAttributes ofA, Path b, BasicFileAttributes ofB)
+            throws IOException {
+        if (ofA.fileKey() != null && ofB.fileKey() != null) {
+            return ofA.fileKey().equals(ofB.fileKey());
+        }
+        try {
+            return Files.isSameFile(a, b);
+        } catch (NoSuchFileException | NotDirectoryException e) {
+            return false;
+        }
     }
 }

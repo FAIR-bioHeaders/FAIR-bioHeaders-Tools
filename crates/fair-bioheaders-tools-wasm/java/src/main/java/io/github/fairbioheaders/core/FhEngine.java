@@ -606,13 +606,15 @@ public final class FhEngine implements AutoCloseable {
         if (output != null && checkOnly(options)) {
             throw new FhException(3, "a check writes nothing: pass a null output", "bad-options");
         }
-        FhMigratePaths.check(input, output);
-        Input opened = openInput(input);
+        var seen = FhMigratePaths.checked(input, output, null, java.util.List.of(), null);
+        Input opened = openInput(input, seen, () -> moments.accept("before-open"));
         try (java.nio.channels.FileChannel in = opened.channel();
                 FhMigrateStream s = migrateStream(container, options)) {
             byte[] buffer = new byte[chunkSize];
             readInput(in, buffer, input, (b, n) -> s.hash(n == b.length ? b : java.util.Arrays.copyOf(b, n)));
-            if (!s.endHash()) {
+            boolean writes = s.endHash();
+            moments.accept("between-passes");
+            if (!writes) {
                 FhCore.Result r = s.finish();
                 // Pass 1 decided the status; "migrated" with no pass 2 is a check (refused above
                 // when it named an output, so this is a safety net).
@@ -625,12 +627,23 @@ public final class FhEngine implements AutoCloseable {
                 throw new FhException(3, "the input migrates: an output is required unless the options set "
                         + "check_only", "bad-options");
             }
+            // A second pass that differs from the first is how the module is told that the input
+            // changed: here one without a byte.
+            if (opened.replaced()) {
+                return s.finish().json();
+            }
             // The temporary file is made only now, when there is output (as the engine's
             // migrate_path): an input that does not migrate needs no writable directory.
             try (FhAtomicOutput out = FhAtomicOutput.create(output)) {
                 readInput(in, buffer, input, (b, n) -> s.write(b, 0, n, out::write));
+                moments.accept("second-pass");
+                // Or here one byte longer, which is never written.
+                if (opened.replaced()) {
+                    s.write(new byte[] {'\n'}, 0, 1, piece -> {});
+                }
                 FhCore.Result r = s.finish();
                 out.write(r.data());
+                moments.accept("before-commit");
                 if ("migrated".equals(FhStripStream.stringOf(r.json(), "status"))) {
                     // The output target, as it is now, must not have become the input: by the
                     // paths, and by the identity of the file opened.
@@ -643,23 +656,38 @@ public final class FhEngine implements AutoCloseable {
         }
     }
 
+    /** For tests in this package: told each moment of {@link #migrateFile} another process may use. */
+    java.util.function.Consumer<String> moments = moment -> {};
+
     /**
      * The migrate input opened once for both passes (M13.1): a regular file, the one the path
-     * named when it was checked, with its identity as opened.
+     * named when it was checked, with its attributes as opened.
      */
-    private record Input(java.nio.channels.FileChannel channel, Object key) {
+    private record Input(java.nio.file.Path path, java.nio.channels.FileChannel channel,
+            java.nio.file.attribute.BasicFileAttributes attributes) {
+        /** Whether the path no longer names the file opened: the input changed (M12). */
+        boolean replaced() {
+            try {
+                return !sameInput(attributes, java.nio.file.Files.readAttributes(path,
+                        java.nio.file.attribute.BasicFileAttributes.class));
+            } catch (IOException e) {
+                return true;
+            }
+        }
+
         /**
-         * Refuse an output that is now the file opened as the input (by its {@code fileKey};
-         * where the system gives none, Windows, {@link FhMigratePaths#check} compared the paths).
+         * Refuse an output that is now the file opened as the input: by its {@code fileKey}, and
+         * where the system gives none (Windows) by {@link java.nio.file.Files#isSameFile} with
+         * the input's path.
          */
         void notTheOutput(java.nio.file.Path output) {
-            if (key == null) {
-                return;
-            }
             try {
-                Object now = java.nio.file.Files.readAttributes(output,
-                        java.nio.file.attribute.BasicFileAttributes.class).fileKey();
-                if (key.equals(now)) {
+                Object key = attributes.fileKey();
+                boolean same = key != null
+                        ? key.equals(java.nio.file.Files.readAttributes(output,
+                                java.nio.file.attribute.BasicFileAttributes.class).fileKey())
+                        : java.nio.file.Files.isSameFile(path, output);
+                if (same) {
                     throw new FhException(3, "the output " + output + " is now the input that was read; migrate "
                             + "never replaces its input", "same-file");
                 }
@@ -672,36 +700,46 @@ public final class FhEngine implements AutoCloseable {
     }
 
     /**
-     * Open the migrate input. The JDK gives no {@code fstat} of an open channel, so the file is
-     * compared by the path's attributes before and after the open: its {@code fileKey} (device
-     * and inode) where the system gives one, else (Windows) its size, modification and creation
-     * times. A replacement in that window is refused ({@code bad-options}); one after it is read
-     * through the channel, which keeps the file that was opened. What stays open on Windows is a
-     * replacement by a file with the same size and times. A directory, a FIFO or a device is
-     * {@code bad-options} (checked before the open), any other failure code 6; the channel is
-     * closed on every failure. The JDK has no non-blocking open: a FIFO swapped in for the
-     * file between that check and {@link java.nio.channels.FileChannel#open} would block the
-     * open (the JS host opens with {@code O_NONBLOCK}).
+     * Whether two looks at the input's path saw one file: its {@code fileKey} (device and inode)
+     * where the system gives one, else (Windows) its size, modification and creation times.
      */
-    private static Input openInput(java.nio.file.Path input) {
+    private static boolean sameInput(java.nio.file.attribute.BasicFileAttributes a,
+            java.nio.file.attribute.BasicFileAttributes b) {
+        if (a.fileKey() != null || b.fileKey() != null) {
+            return a.fileKey() != null && a.fileKey().equals(b.fileKey());
+        }
+        return b.isRegularFile() && a.size() == b.size() && a.lastModifiedTime().equals(b.lastModifiedTime())
+                && a.creationTime().equals(b.creationTime());
+    }
+
+    /**
+     * Open the migrate input. The JDK gives no {@code fstat} of an open channel, so the path's
+     * attributes when the paths were checked ({@code seen}), right before the open and right after
+     * it are compared ({@link #sameInput}). A replacement in that window is refused ({@code
+     * same-file}). What stays open is a replacement that these do not show: on Windows by a file
+     * with the same size and times, elsewhere one that is undone again in the window. A directory,
+     * a FIFO or a device is {@code bad-options} (checked before the open), any other failure code
+     * 6; the channel is closed on every failure. The JDK has no non-blocking open: a FIFO swapped
+     * in for the file between that check and {@link java.nio.channels.FileChannel#open} would
+     * block the open (the JS host opens with {@code O_NONBLOCK}).
+     */
+    private static Input openInput(java.nio.file.Path input, java.nio.file.attribute.BasicFileAttributes seen,
+            Runnable beforeOpen) {
         java.nio.channels.FileChannel channel = null;
         try {
             var before = java.nio.file.Files.readAttributes(input, java.nio.file.attribute.BasicFileAttributes.class);
             if (!before.isRegularFile()) {
                 throw new FhException(3, "the input " + input + " is not a regular file", "bad-options");
             }
+            beforeOpen.run();
             channel = java.nio.channels.FileChannel.open(input, java.nio.file.StandardOpenOption.READ);
             var after = java.nio.file.Files.readAttributes(input, java.nio.file.attribute.BasicFileAttributes.class);
-            boolean same = before.fileKey() != null
-                    ? before.fileKey().equals(after.fileKey())
-                    : after.fileKey() == null && after.isRegularFile() && before.size() == after.size()
-                            && before.lastModifiedTime().equals(after.lastModifiedTime())
-                            && before.creationTime().equals(after.creationTime())
-                            && before.size() == channel.size();
-            if (!same) {
-                throw new FhException(3, "the input " + input + " was replaced while it was opened", "bad-options");
+            if ((seen != null && !sameInput(seen, before)) || !sameInput(before, after)
+                    || (after.fileKey() == null && after.size() != channel.size())) {
+                throw new FhException(3, "the input " + input + " changed identity between the path check and its "
+                        + "opening", "same-file");
             }
-            Input opened = new Input(channel, before.fileKey());
+            Input opened = new Input(input, channel, after);
             channel = null;
             return opened;
         } catch (IOException e) {
