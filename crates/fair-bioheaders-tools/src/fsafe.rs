@@ -168,12 +168,35 @@ pub(crate) fn path_identity(path: &Path) -> Option<Identity> {
 /// The most symbolic links followed in a row (as Linux's `MAXSYMLINKS`).
 const MAX_LINKS: usize = 40;
 
+/// Whether `path` ends in a separator, and so names a directory. Rust's
+/// `Path` methods leave that separator out of the file name.
+fn names_directory(path: &Path) -> bool {
+    let last = path.as_os_str().as_encoded_bytes().last();
+    last.is_some_and(|b| std::path::is_separator(char::from(*b)))
+}
+
+/// Refuse a written path, its links followed, that [`names_directory`] while
+/// no directory is there (FS-1), before anything is written and whatever
+/// the system's rename would do with it. The error is the one Unix gives, on
+/// Windows its counterpart (`ERROR_DIRECTORY`).
+fn refuse_directory_name(resolved: &Path) -> std::io::Result<()> {
+    if names_directory(resolved) {
+        let not_a_directory = if cfg!(windows) { 267 } else { 20 };
+        return Err(std::io::Error::from_raw_os_error(not_a_directory));
+    }
+    Ok(())
+}
+
 /// `path` with its final component's symbolic links resolved, even a
 /// dangling one (it names the file that writing would create). More than
-/// [`MAX_LINKS`] links in a row (a loop) is an error (FS-1).
+/// [`MAX_LINKS`] links in a row (a loop) is an error (FS-1). A path that
+/// ends in a separator stays as it is, so that the separator is not lost.
 fn follow_links(path: &Path) -> std::io::Result<PathBuf> {
     let mut at = path.to_path_buf();
     for _ in 0..=MAX_LINKS {
+        if names_directory(&at) {
+            return Ok(at);
+        }
         match std::fs::symlink_metadata(&at) {
             Ok(m) if m.file_type().is_symlink() => match std::fs::read_link(&at) {
                 Ok(target) => {
@@ -477,6 +500,7 @@ fn check_paths_unguarded(paths: &MigratePaths) -> Result<Option<Identity>, Migra
                 ));
             }
         }
+        refuse_directory_name(&n.resolved).map_err(|e| io(path, &e))?;
     }
     for (i, a) in all.iter().enumerate() {
         for b in &all[i + 1..] {
@@ -665,6 +689,9 @@ impl Destination {
     ) -> Result<Destination, E> {
         let stat = |path: &Path| match std::fs::metadata(path) {
             Ok(meta) => {
+                if meta.is_file() {
+                    refuse_directory_name(path)?;
+                }
                 refuse(path, &meta)?;
                 Ok(Some(meta))
             }
@@ -701,6 +728,7 @@ impl Destination {
         if existing.as_ref().is_some_and(|m| !m.is_file()) {
             return Ok(Destination::Through(target));
         }
+        refuse_directory_name(&target)?;
         Ok(Destination::Replace { target, existing })
     }
 
@@ -859,6 +887,7 @@ impl AtomicOutput {
                 format!("the output {} names no file", resolved.display()),
             ));
         }
+        refuse_directory_name(&resolved).map_err(|e| io(target, &e))?;
         let temporary =
             Temporary::create(Profile::ReplaceOnly, resolved).map_err(|(path, e)| io(&path, &e))?;
         temporary

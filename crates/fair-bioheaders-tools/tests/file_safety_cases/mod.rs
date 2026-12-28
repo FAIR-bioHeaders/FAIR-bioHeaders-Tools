@@ -110,6 +110,13 @@ impl Scratch {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         // The canonical path: macOS's temporary directory is behind a link.
         let base = std::env::temp_dir().canonicalize().unwrap();
+        // Windows' canonical path begins with `\\?\`, and joined to such a
+        // path a name loses its `..` and its separator at the end.
+        #[cfg(windows)]
+        let base = match base.to_str().unwrap().strip_prefix(r"\\?\") {
+            Some(plain) => PathBuf::from(plain),
+            None => base,
+        };
         let dir = base.join(format!("fh-safety-{}-{n}-{name}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         Scratch(dir)

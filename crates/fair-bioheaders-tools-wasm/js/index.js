@@ -1334,6 +1334,8 @@ export class Engine {
   async migrateFile(input, output, opts) {
     const settings = ownOptions(options(opts, "migrateFile"));
     const { report, ledgers = [], patch, chunkSize = 2 ** 20, ...rest } = settings;
+    const paths = takenPaths({ input, output: output ?? undefined, report, ledgers, patch });
+    ({ input, output } = paths);
     if (!Number.isSafeInteger(chunkSize) || chunkSize <= 0) throw new FhError(3, "migrateFile: chunkSize must be a positive integer");
     // The options are checked before any file is touched.
     migrateOptions(rest, "migrateFile");
@@ -1346,43 +1348,58 @@ export class Engine {
         "bad-options",
       );
     }
-    await checkPaths({ input, output: output ?? undefined, report, ledgers, patch });
-    const { fs, path } = await nodeFs();
+    const node = await nodeFs();
+    const { fs } = node;
+    const seen = await checkedPaths(node, paths, "migrateFile");
+    const name = shown(input);
+    const from = node.sys(ownPath(node, input, "migrateFile: input"));
     // The input is checked to be a regular file before it is opened (a
     // FIFO with no writer would block the open; a directory is
     // bad-options on every system), opened once without blocking, checked
     // again through the handle (fstat: the file opened is the one the
     // path named), and read twice through that one handle.
-    const named_ = await fs.stat(input, { bigint: true }).catch((e) => {
-      throw inputError(input, e);
+    const named_ = await fs.stat(from).catch((e) => {
+      throw inputError(name, e);
     });
-    if (!named_.isFile()) throw new FhError(3, `the input ${input} is not a regular file`, "bad-options");
+    if (!named_.isFile()) throw new FhError(3, `the input ${name} is not a regular file`, "bad-options");
     const { constants } = await import("node:fs");
     let handle;
     try {
-      handle = await fs.open(input, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+      handle = await fs.open(from, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
     } catch (e) {
-      throw inputError(input, e);
+      throw inputError(name, e);
     }
     try {
       const opened = await handle.stat({ bigint: true }).catch((e) => {
-        throw inputError(input, e);
+        throw inputError(name, e);
       });
-      if (!opened.isFile() || opened.dev !== named_.dev || opened.ino !== named_.ino) {
-        throw new FhError(3, `the input ${input} was replaced while it was opened`, "bad-options");
+      if (!opened.isFile()) throw new FhError(3, `the input ${name} is not a regular file`, "bad-options");
+      if (seen.exists && !sameInode(seen, opened)) {
+        throw new FhError(3, `the input ${name} changed identity between the path check and its opening`, "same-file");
       }
+      // Whether the input path still names the file opened: once it is
+      // replaced, the input changed (M12), whatever the handle still reads.
+      const replaced = async () => {
+        const now = await fs.stat(from, { bigint: true }).catch(() => null);
+        return now === null || !sameInode(now, opened);
+      };
       const stream = this.migrateStream(rest);
       let out = null;
       try {
-        for await (const chunk of readHandle(handle, chunkSize, input)) stream.hash(chunk);
-        if (stream.endHash() === "write") {
+        for await (const chunk of readHandle(handle, chunkSize, name)) stream.hash(chunk);
+        const writes = stream.endHash() === "write";
+        // A second pass that differs from the first is how the module is
+        // told that the input changed: here one without a byte.
+        if (writes && !(await replaced())) {
           // The temporary file is made only now, when there is output
           // (as the engine's `migrate_path`): an input that does not
           // migrate needs no writable directory and touches nothing.
           out = await AtomicOutput.create(output);
-          for await (const chunk of readHandle(handle, chunkSize, input)) {
+          for await (const chunk of readHandle(handle, chunkSize, name)) {
             for (const piece of stream.pieces(chunk)) await out.write(piece);
           }
+          // Or here one byte longer, which is never written.
+          if (await replaced()) for (const _ of stream.pieces(new Uint8Array([10])));
         }
         const result = stream.finish();
         if (out !== null && result.output !== null && result.output.length > 0) await out.write(result.output);
@@ -1391,10 +1408,10 @@ export class Engine {
           // The output target, as it is now, must not have become the
           // input: by the paths, and by the identity of the file opened
           // (fstat at the open), as the engine compares them.
-          await checkPaths({ input, output });
-          const target = await pathIdentity(fs, path, output);
-          if (target.exists && target.dev === opened.dev && target.ino === opened.ino) {
-            throw new FhError(3, `the output ${output} is now the input that was read; migrate never replaces its input`, "same-file");
+          await checkedPaths(node, { input, output }, "migrateFile");
+          const target = await pathIdentity(node, ownPath(node, output, "migrateFile: output"), shown(output));
+          if (target.exists && sameInode(target, opened)) {
+            throw new FhError(3, `the output ${shown(output)} is now the input that was read; migrate never replaces its input`, "same-file");
           }
           await out.commit();
         }
@@ -1980,216 +1997,425 @@ export class StripStream {
 
 // The module has no file system: the named-path check and the atomic
 // write of a migrate output are this host's (contracts/migrate.md M10.6,
-// M13.1 `check_paths` and `AtomicOutput`), on Node's `fs`, loaded only
-// when used so that the module stays usable in a browser.
+// M13.1 `check_paths` and `AtomicOutput`; specs/021
+// contracts/host-file-safety.md, whose shared cases this host runs), on
+// Node's `fs`, loaded only when used so that the module stays usable in a
+// browser.
+//
+// A path is held as a string that loses nothing: on Windows the path
+// itself, elsewhere one character per byte (a name need not be UTF-8), on
+// which `node:path` works as well, its separator being one byte. `own` makes
+// it from what the caller or `fs` gave, `sys` is what `fs` takes.
 async function nodeFs() {
-  const [fs, path] = await Promise.all([import("node:fs/promises"), import("node:path")]);
-  return { fs, path };
+  const [fs, path, url] = await Promise.all([import("node:fs/promises"), import("node:path"), import("node:url")]);
+  const windows = process.platform === "win32";
+  const encoding = windows ? "utf8" : "buffer";
+  const own = (p) => (windows ? p : (typeof p === "string" ? Buffer.from(p, "utf8") : p).toString("latin1"));
+  const sys = (p) => (windows ? p : Buffer.from(p, "latin1"));
+  return {
+    fs,
+    path,
+    url,
+    windows,
+    own,
+    sys,
+    realpath: async (p) => own(await fs.realpath(sys(p), { encoding })),
+    readlink: async (p) => own(await fs.readlink(sys(p), { encoding })),
+  };
 }
 
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+// A path argument (a string, the name's bytes or a `file:` URL) in the form
+// above. One that cannot be held exactly is refused, never replaced by a
+// similar name (FS-9).
+function ownPath(node, p, what) {
+  const refuse = (why) => new FhError(3, `${what} ${why}`, "bad-options");
+  if (p instanceof URL) {
+    try {
+      p = node.url.fileURLToPath(p);
+    } catch (e) {
+      throw refuse(`is not the URL of a file here: ${e.message}`);
+    }
+  }
+  if (p instanceof Uint8Array) {
+    p = Buffer.from(p.buffer, p.byteOffset, p.byteLength);
+    if (node.windows) {
+      try {
+        p = STRICT_UTF8.decode(p);
+      } catch {
+        throw refuse("must be UTF-8 on Windows");
+      }
+    }
+  } else if (typeof p !== "string") {
+    throw refuse("must be a path: a string, a Buffer or a file URL");
+  } else if (!p.isWellFormed()) {
+    throw refuse("has an unpaired surrogate: no file has exactly that name here");
+  }
+  if (p.length === 0 || p.includes("\0")) throw refuse("must be a non-empty path without NUL");
+  return node.own(p);
+}
+
+// A path argument as it is at the call: the caller may change a buffer or a
+// URL while the call runs. Taken before anything is awaited.
+function taken(p) {
+  if (p instanceof Uint8Array) return new Uint8Array(p);
+  return p instanceof URL ? new URL(p.href) : p;
+}
+
+function takenPaths({ input, output, report, ledgers, patch }) {
+  return {
+    input: taken(input),
+    output: taken(output),
+    report: taken(report),
+    ledgers: Array.isArray(ledgers) ? ledgers.map(taken) : ledgers,
+    patch: taken(patch),
+  };
+}
+
+// A path argument in a message.
+function shown(p) {
+  if (p instanceof Uint8Array) return new TextDecoder("utf-8", { ignoreBOM: true }).decode(p);
+  return p instanceof URL ? p.href : String(p);
+}
+
+// As the engine's `MAX_LINKS`: this many links in a row are followed.
+const MAX_LINKS = 40;
+
 // A path's final component resolved while it is a symbolic link, even a
-// dangling one (a dangling link names the file a write would create), as
-// an absolute path whose directory is real. `..` is never collapsed
-// lexically: the directory part is resolved by the file system
-// (`realpath`), so `link/..` is the link target's parent, as the kernel
-// reads it. A directory that does not exist stays as written (resolved
-// against the working directory): nothing can be created there.
-async function finalTarget(fs, path, p) {
+// dangling one (a dangling link names the file a write would create), its
+// directory a real one. `..` is never collapsed lexically: the directory
+// part is resolved by the file system (`realpath`), so `link/..` is the
+// link target's parent, as the kernel reads it. With a directory that does
+// not exist the path stays as written: nothing can be created there.
+async function finalTarget(node, p, name) {
+  const { fs, path } = node;
   let at = p;
-  for (let hops = 0; hops < 40; hops++) {
+  // The same path as written, its directories not resolved.
+  let written = p;
+  for (let hops = 0; hops <= MAX_LINKS; hops++) {
     const base = path.basename(at);
     if (base === "" || base === "." || base === "..") {
       // A name that is a directory's own: the whole path, by the system.
-      try {
-        return await fs.realpath(at);
-      } catch {
-        return path.resolve(at);
-      }
+      return await node.realpath(at).catch(() => at);
     }
     let dir;
     try {
-      dir = await fs.realpath(path.dirname(at));
+      dir = await node.realpath(path.dirname(at));
     } catch (e) {
-      if (e.code === "ENOENT" || e.code === "ENOTDIR") return path.resolve(at);
-      throw new FhError(6, `cannot read ${path.dirname(at)}: ${e.code ?? e.message}`);
+      if (e.code === "ENOENT" || e.code === "ENOTDIR") return written;
+      throw new FhError(6, `cannot read the directory of ${name}: ${e.code ?? e.message}`);
     }
     at = path.join(dir, base);
-    let st;
+    let to;
     try {
-      st = await fs.lstat(at);
+      if (!(await fs.lstat(node.sys(at))).isSymbolicLink()) return at;
+      to = await node.readlink(at);
     } catch (e) {
       if (e.code === "ENOENT" || e.code === "ENOTDIR") return at;
-      throw new FhError(6, `cannot read ${at}: ${e.code ?? e.message}`);
+      throw new FhError(6, `cannot read ${name}: ${e.code ?? e.message}`);
     }
-    if (!st.isSymbolicLink()) return at;
-    const to = await fs.readlink(at);
     // Not `path.join`, which would collapse a `..` of the link's text.
     at = path.isAbsolute(to) ? to : `${dir}${path.sep}${to}`;
+    written = path.isAbsolute(to) ? to : written.slice(0, written.length - base.length) + to;
+    // A link's text can name a directory too (`new.fa/`).
+    if (!(await isDirectory(node, at))) notADirectoryName(node, at, `the file ${name} links to`);
   }
-  throw new FhError(6, `${p}: too many levels of symbolic links`);
+  throw new FhError(6, `${name}: too many levels of symbolic links`);
 }
 
-// The name as M13.1 folds a new name: NFC, upper-cased, lower-cased, NFC.
-const foldName = (name) => name.normalize("NFC").toUpperCase().toLowerCase().normalize("NFC");
+// Whether `p` itself, before any link in its final component is followed,
+// is an entry for an open descriptor: `/dev/stdout`, `/dev/fd/N`,
+// `/proc/PID/fd/N`, in any spelling of the directory (FS-3; the engine's
+// `descriptor_entry`). N is ASCII digits, at most 2^32 - 1.
+async function descriptorEntry(node, p) {
+  const name = node.path.basename(p);
+  const number = /^[0-9]+$/.test(name) && BigInt(name) <= 0xffffffffn;
+  if (!number && name !== "stdin" && name !== "stdout" && name !== "stderr") return false;
+  const written = node.path.dirname(p);
+  if (number ? written === "/dev/fd" || written === "/proc/self/fd" : written === "/dev") return true;
+  const dir = await node.realpath(written).catch(() => null);
+  if (dir === null) return false;
+  return number ? dir === "/dev/fd" || /^\/proc\/(.*\/)?fd$/.test(dir) : dir === "/dev";
+}
+
+// A path that ends in a separator names a directory. As an output it is an
+// I/O error, as in the engine: `node:path` would drop the separator, and
+// `in.fa/`, which `stat` does not find, would then replace `in.fa`.
+function notADirectoryName(node, p, name) {
+  if ((node.windows ? /[\\/]$/ : /\/$/).test(p)) throw new FhError(6, `${name} names a directory, and there is none: nothing was written`);
+}
+
+async function isDirectory(node, p) {
+  return await node.fs.stat(node.sys(p)).then((st) => st.isDirectory(), () => false);
+}
+
+// Whether a written role's path, whose links end at `resolved`, names an
+// open descriptor, itself or through a link. It is refused whatever is
+// behind it: a redirected file would be replaced under the process that has
+// it open.
+async function namesDescriptor(node, p, resolved) {
+  if (node.windows) return false;
+  const { fs, path } = node;
+  let at = p;
+  for (let hops = 0; hops <= MAX_LINKS; hops++) {
+    if (await descriptorEntry(node, at)) return true;
+    const to = await node.readlink(at).catch(() => null);
+    if (to === null) break;
+    at = path.isAbsolute(to) ? to : `${path.dirname(at)}/${to}`;
+  }
+  // Any other link the kernel follows although its text names nothing.
+  const there = (stat) => stat.then(() => true, () => false);
+  return (await there(fs.stat(node.sys(p)))) && !(await there(fs.lstat(node.sys(resolved))));
+}
+
+// A name's characters, each with its text; on POSIX a byte that is not part
+// of valid UTF-8 is one with the text null.
+function* characters(node, name) {
+  if (node.windows) {
+    for (const c of name) yield [c, c];
+    return;
+  }
+  const bytes = Buffer.from(name, "latin1");
+  for (let at = 0; at < bytes.length; ) {
+    const lead = bytes[at];
+    const length = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+    let text = null;
+    try {
+      text = STRICT_UTF8.decode(bytes.subarray(at, at + length));
+    } catch {
+      // Not UTF-8 from here: this byte alone.
+    }
+    const taken = text === null ? 1 : length;
+    yield [name.slice(at, at + taken), text];
+    at += taken;
+  }
+}
+
+// The name as M13.1 folds a new name: NFC, upper-cased, lower-cased, NFC,
+// each run of valid text so and any other byte kept.
+function foldName(node, name) {
+  const fold = (text) => node.own(text.normalize("NFC").toUpperCase().toLowerCase().normalize("NFC"));
+  let out = "";
+  let run = "";
+  for (const [raw, text] of characters(node, name)) {
+    if (text !== null) {
+      run += text;
+      continue;
+    }
+    out += fold(run) + raw;
+    run = "";
+  }
+  return out + fold(run);
+}
+
+// The part of a target's name its temporary file's name holds (FS-5): at
+// most 64 characters and 128 bytes, never half a character.
+function cutName(node, name) {
+  let out = "";
+  let count = 0;
+  let bytes = 0;
+  for (const [raw] of characters(node, name)) {
+    bytes += node.windows ? Buffer.byteLength(raw) : raw.length;
+    if (++count > 64 || bytes > 128) break;
+    out += raw;
+  }
+  return out;
+}
+
+// Six characters from `[a-z0-9]` (FS-5).
+function randomSuffix() {
+  const letters = "abcdefghijklmnopqrstuvwxyz0123456789";
+  const random = new Uint8Array(6);
+  randomFill(random);
+  return Array.from(random, (b) => letters[b % letters.length]).join("");
+}
+
+function isUtf8(bytes) {
+  try {
+    STRICT_UTF8.decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // What `checkPaths` compares: an existing file's identity (device and
 // inode), or a new path's resolved parent and folded name.
-async function pathIdentity(fs, path, p) {
+async function pathIdentity(node, p, name) {
+  const { fs, path } = node;
   // An existing file by `stat` of the path as given (the system follows
   // its links and reads its `..`), never a path rewritten first.
   try {
-    const st = await fs.stat(p, { bigint: true });
-    return { exists: true, at: p, dev: st.dev, ino: st.ino, regular: st.isFile() };
+    const st = await fs.stat(node.sys(p), { bigint: true });
+    return { exists: true, dev: st.dev, ino: st.ino, regular: st.isFile() };
   } catch (e) {
-    if (e.code !== "ENOENT" && e.code !== "ENOTDIR") throw new FhError(6, `cannot read ${p}: ${e.code ?? e.message}`);
+    if (e.code !== "ENOENT" && e.code !== "ENOTDIR") throw new FhError(6, `cannot read ${name}: ${e.code ?? e.message}`);
   }
-  const at = await finalTarget(fs, path, p);
-  let parent = null;
-  try {
-    const st = await fs.stat(path.dirname(at), { bigint: true });
-    parent = { dev: st.dev, ino: st.ino };
-  } catch {
-    parent = null;
-  }
-  return { exists: false, at, parent, name: foldName(path.basename(at)) };
+  const at = await finalTarget(node, p, name);
+  const parent = await fs.stat(node.sys(path.dirname(at)), { bigint: true }).catch(() => null);
+  return { exists: false, at, parent, name: foldName(node, path.basename(at)) };
 }
+
+const sameInode = (a, b) => a.dev === b.dev && a.ino === b.ino;
 
 function sameFile(a, b) {
   if (a.exists !== b.exists) return false;
-  if (a.exists) return a.dev === b.dev && a.ino === b.ino;
+  if (a.exists) return sameInode(a, b);
   if (a.parent === null || b.parent === null) return a.at === b.at;
-  return a.parent.dev === b.parent.dev && a.parent.ino === b.parent.ino && a.name === b.name;
+  return sameInode(a.parent, b.parent) && a.name === b.name;
 }
 
 /**
  * Check the named paths of one migrate call (Node only; contracts/migrate.md
  * M13.1 `check_paths`): `checkPaths({ input, output, report, ledgers,
- * patch })`, each a path string (or absent; `ledgers` an array). Every pair
+ * patch })`, each a path (a string, a `Buffer` or a `file:` URL; or absent;
+ * `ledgers` an array). Every pair
  * that names the same file is `FhError` 3 with reason "same-file", naming
  * both roles: two existing paths by device and inode (so hard links and
  * symbolic links are caught), two new paths by their resolved parent
  * directory and their name folded (NFC, upper case, lower case: `New.fa`
  * and `new.fa` collide on every system), a final symbolic link resolved
  * first even when it dangles. An output, report or ledger that exists and
- * is not a regular file (a directory, a FIFO, a device) is `FhError` 3
- * with reason "bad-options". These are the host's own checks: the error
+ * is not a regular file (a directory, a FIFO, a device), or that names an
+ * open descriptor (`/dev/stdout`, `/dev/fd/N`), is `FhError` 3 with reason
+ * "bad-options". Ledgers are numbered from 1 in messages. These are the host's own checks: the error
  * has no `document`. Call it before anything else and again before each
  * later commit (the ledger, the report): what stays racy is another
  * process replacing a path between a check and the write that follows.
  */
 export async function checkPaths(paths) {
   if (paths === null || typeof paths !== "object") throw new FhError(3, "checkPaths: paths must be an object");
-  const { fs, path } = await nodeFs();
+  const named = takenPaths(paths);
+  await checkedPaths(await nodeFs(), named, "checkPaths");
+}
+
+// `checkPaths`, returning what the input was when it was looked at.
+async function checkedPaths(node, paths, what) {
   const roles = [];
   const add = (role, p) => {
     if (p === undefined || p === null) return;
-    if (typeof p !== "string" || p.length === 0 || p.includes("\0")) {
-      throw new FhError(3, `checkPaths: ${role} must be a non-empty path without NUL`, "bad-options");
-    }
-    roles.push([role, p]);
+    roles.push({ role, name: shown(p), at: ownPath(node, p, `${what}: ${role}`) });
   };
   add("input", paths.input);
   add("output", paths.output);
   add("report", paths.report);
   const ledgers = paths.ledgers ?? [];
-  if (!Array.isArray(ledgers)) throw new FhError(3, "checkPaths: ledgers must be an array of paths", "bad-options");
-  ledgers.forEach((p, i) => add(`ledger ${i}`, p));
+  if (!Array.isArray(ledgers)) throw new FhError(3, `${what}: ledgers must be an array of paths`, "bad-options");
+  ledgers.forEach((p, i) => add(`ledger ${i + 1}`, p));
   add("patch", paths.patch);
-  const ids = [];
-  for (const [role, p] of roles) {
-    const id = await pathIdentity(fs, path, p);
-    if (id.exists && !id.regular && role !== "input" && role !== "patch") {
-      throw new FhError(3, `the ${role} ${p} is not a regular file`, "bad-options");
+  for (const r of roles) {
+    r.id = await pathIdentity(node, r.at, r.name);
+    if (r.role === "input" || r.role === "patch") continue;
+    if (!r.id.exists || r.id.regular) notADirectoryName(node, r.at, `the ${r.role} ${r.name}`);
+    if (await namesDescriptor(node, r.at, r.id.exists ? await finalTarget(node, r.at, r.name) : r.id.at)) {
+      throw new FhError(3, `the ${r.role} ${r.name} is an open descriptor, not a regular file`, "bad-options");
     }
-    ids.push([role, p, id]);
+    if (r.id.exists && !r.id.regular) throw new FhError(3, `the ${r.role} ${r.name} is not a regular file`, "bad-options");
   }
-  for (let i = 0; i < ids.length; i++) {
-    for (let j = i + 1; j < ids.length; j++) {
-      if (sameFile(ids[i][2], ids[j][2])) {
-        throw new FhError(3, `the ${ids[i][0]} ${ids[i][1]} and the ${ids[j][0]} ${ids[j][1]} are the same file; migrate never replaces its input`, "same-file");
+  roles.forEach((a, i) => {
+    for (const b of roles.slice(i + 1)) {
+      if (sameFile(a.id, b.id)) {
+        throw new FhError(3, `the ${a.role} ${a.name} and the ${b.role} ${b.name} are the same file; migrate never replaces its input`, "same-file");
       }
     }
-  }
+  });
+  return roles.find((r) => r.role === "input")?.id;
 }
 
 /**
  * A file written beside its target and renamed into place (Node only;
  * contracts/migrate.md M10.6, the engine's `AtomicOutput`): `await
- * AtomicOutput.create(target)`, `await write(bytes)`, `await commit()`;
+ * AtomicOutput.create(target)` (a string, a `Buffer` or a `file:` URL),
+ * `await write(bytes)`, `await commit()`;
  * `await close()` without a commit deletes the temporary file (commits are
  * explicit). `create` follows a symbolic `target` (the link is kept and
  * its target replaced), refuses one that exists and is not a regular file
  * (`FhError` 3, reason "bad-options"), and creates `.NAME.fhmigrate-XXXXXX`
- * in the target's directory with exclusive create and the target's
- * permission bits; when it cannot (a read-only directory) it is `FhError`
+ * in the target's directory (NAME cut to 64 characters and 128 bytes) with
+ * exclusive create and the target's permission bits; when it cannot (a read-only directory) it is `FhError`
  * 6 and nothing is touched. `commit` syncs the file, renames it over the
  * target and syncs the directory; a failure deletes the temporary file and
- * leaves the target as it was. A write or commit after a commit or close
- * is `FhError` 5.
+ * leaves the target as it was. A write that fails deletes the temporary
+ * file too: what was written is incomplete. A write or commit after that,
+ * or after a commit or close, is `FhError` 5.
  */
 // Why an atomic output takes no more writes or commits.
 const ATOMIC_STATE = {
   committed: "the atomic output is already committed",
   closed: "the atomic output is closed",
   failed: "the atomic output's commit failed: its temporary file is deleted and the target unchanged",
+  incomplete: "an earlier write to the output failed: it is incomplete and replaces nothing",
 };
 
 export class AtomicOutput {
   static async create(target) {
-    if (typeof target !== "string" || target.length === 0 || target.includes("\0")) {
-      throw new FhError(3, "AtomicOutput.create: target must be a non-empty path without NUL", "bad-options");
+    target = taken(target);
+    const node = await nodeFs();
+    const { fs, path } = node;
+    const name = shown(target);
+    const given = ownPath(node, target, "AtomicOutput.create: target");
+    const id = await pathIdentity(node, given, name);
+    if (!id.exists || id.regular) notADirectoryName(node, given, `the output ${name}`);
+    const at = await finalTarget(node, given, name);
+    if (await namesDescriptor(node, given, at)) {
+      throw new FhError(3, `the output ${name} is an open descriptor, not a regular file`, "bad-options");
     }
-    const { fs, path } = await nodeFs();
-    const at = await finalTarget(fs, path, target);
     let mode;
     try {
-      const st = await fs.stat(at);
-      if (!st.isFile()) throw new FhError(3, `the output ${target} is not a regular file`, "bad-options");
+      const st = await fs.stat(node.sys(at));
+      if (!st.isFile()) throw new FhError(3, `the output ${name} is not a regular file`, "bad-options");
       // The permission bits only, as the engine's AtomicOutput (0o777):
-      // never setuid, setgid or sticky on a new file.
-      mode = st.mode & 0o777;
+      // never setuid, setgid or sticky on a new file. Windows has only the
+      // read-only attribute, which is not copied (FS-5).
+      if (!node.windows) mode = st.mode & 0o777;
     } catch (e) {
       if (e instanceof FhError) throw e;
-      if (e.code !== "ENOENT") throw new FhError(6, `cannot read ${target}: ${e.message}`);
+      if (e.code !== "ENOENT") throw new FhError(6, `cannot read ${name}: ${e.message}`);
     }
-    const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    for (let attempt = 0; ; attempt++) {
-      const random = new Uint8Array(6);
-      randomFill(random);
-      const suffix = Array.from(random, (b) => letters[b % letters.length]).join("");
-      const temporary = path.join(path.dirname(at), `.${path.basename(at)}.fhmigrate-${suffix}`);
+    for (let attempt = 1; ; attempt++) {
+      const temporary = path.join(path.dirname(at), `.${cutName(node, path.basename(at))}.fhmigrate-${randomSuffix()}`);
       let handle;
       try {
-        handle = await fs.open(temporary, "wx", mode ?? 0o666);
+        handle = await fs.open(node.sys(temporary), "wx", mode ?? 0o666);
       } catch (e) {
-        if (e.code === "EEXIST" && attempt < 100) continue;
-        throw new FhError(6, `cannot create a temporary file beside ${target} (${e.code ?? e.message}); nothing was written`);
+        if (e.code === "EEXIST" && attempt < 16) continue;
+        throw new FhError(6, `cannot create a temporary file beside ${name} (${e.code ?? e.message}); nothing was written`);
       }
       try {
         if (mode !== undefined) await handle.chmod(mode);
       } catch (e) {
         await handle.close().catch(() => {});
-        await fs.unlink(temporary).catch(() => {});
-        throw new FhError(6, `cannot set the permissions of a temporary file beside ${target}: ${e.message}`);
+        await fs.unlink(node.sys(temporary)).catch(() => {});
+        throw new FhError(6, `cannot set the permissions of a temporary file beside ${name}: ${e.message}`);
       }
-      return new AtomicOutput(fs, path, handle, temporary, at, target);
+      return new AtomicOutput(node, handle, temporary, at, target);
     }
   }
 
-  constructor(fs, path, handle, temporary, at, target) {
-    this.#fs = fs;
-    this.#path = path;
+  constructor(node, handle, temporary, at, target) {
+    this.#node = node;
     this.#handle = handle;
-    this.temporary = temporary;
+    this.#temporary = temporary;
     this.#at = at;
+    // A string, or the name's bytes when it is not UTF-8.
+    const bytes = node.sys(temporary);
+    this.temporary = typeof bytes === "string" || !isUtf8(bytes) ? bytes : bytes.toString("utf8");
     this.target = target;
   }
 
-  #fs;
-  #path;
+  #node;
   #handle;
+  #temporary;
   #at;
   #state = "open";
+
+  // Close and delete the temporary file.
+  async #discard() {
+    if (this.#handle !== null) await this.#handle.close().catch(() => {});
+    this.#handle = null;
+    await this.#node.fs.unlink(this.#node.sys(this.#temporary)).catch(() => {});
+  }
 
   /** Append `bytes` to the temporary file. */
   async write(bytes) {
@@ -2202,7 +2428,9 @@ export class AtomicOutput {
         off += bytesWritten;
       }
     } catch (e) {
-      throw new FhError(6, `cannot write the temporary file beside ${this.target}: ${e.message}`);
+      this.#state = "incomplete";
+      await this.#discard();
+      throw new FhError(6, `cannot write the temporary file beside ${shown(this.target)}: ${e.message}`);
     }
   }
 
@@ -2210,22 +2438,24 @@ export class AtomicOutput {
   async commit() {
     if (this.#state !== "open") throw new FhError(5, ATOMIC_STATE[this.#state]);
     this.#state = "failed";
-    const fs = this.#fs;
+    const { fs, path, sys, windows } = this.#node;
     try {
       await this.#handle.sync();
       await this.#handle.close();
       this.#handle = null;
-      await fs.rename(this.temporary, this.#at);
+      // A read-only target on Windows is kept, whether or not the system's
+      // rename would replace it (FS-8).
+      const target = windows ? await fs.stat(this.#at).catch(() => null) : null;
+      if (target !== null && (target.mode & 0o200) === 0) throw new Error("the target is read-only");
+      await fs.rename(sys(this.#temporary), sys(this.#at));
     } catch (e) {
-      if (this.#handle !== null) await this.#handle.close().catch(() => {});
-      this.#handle = null;
-      await fs.unlink(this.temporary).catch(() => {});
-      throw new FhError(6, `cannot put the output in place at ${this.target} (${e.code ?? e.message}); it is unchanged`);
+      await this.#discard();
+      throw new FhError(6, `cannot put the output in place at ${shown(this.target)} (${e.code ?? e.message}); it is unchanged`);
     }
     this.#state = "committed";
     // The rename is durable once the directory is synced, where it can be.
     try {
-      const dir = await fs.open(this.#path.dirname(this.#at), "r");
+      const dir = await fs.open(sys(path.dirname(this.#at)), "r");
       try {
         await dir.sync();
       } finally {
@@ -2240,8 +2470,6 @@ export class AtomicOutput {
   async close() {
     if (this.#state !== "open") return;
     this.#state = "closed";
-    if (this.#handle !== null) await this.#handle.close().catch(() => {});
-    this.#handle = null;
-    await this.#fs.unlink(this.temporary).catch(() => {});
+    await this.#discard();
   }
 }

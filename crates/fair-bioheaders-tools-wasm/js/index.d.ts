@@ -6,6 +6,13 @@
 // contracts/wasm-interface.md).
 
 export type Bytes = Uint8Array | ArrayBuffer | ArrayBufferView | string;
+
+/**
+ * A path (Node only): a string, the name's bytes (a `Buffer`, for a name that is not UTF-8; on
+ * Windows they must be UTF-8) or a `file:` URL. One that cannot be held exactly (a string with an
+ * unpaired surrogate) is `FhError` 3 `"bad-options"`.
+ */
+export type FilePath = string | Uint8Array | URL;
 export type ContainerName = "auto" | "fasta" | "fhp-fasta" | "gfa" | "gff3" | "metadata-yaml" | "metadata-json";
 export type Op = "verify" | "validate";
 
@@ -324,15 +331,16 @@ export declare class Engine {
    * (`checkPaths`), the output written beside its target and renamed into place only when
    * `migrated`; otherwise, and on any failure, `output` is left as it was and no temporary file
    * stays. The input is opened once (a directory is `FhError` 3 `"bad-options"`, a missing
-   * file `FhError` 6). The temporary file is created only once pass 1 says there is output; one
+   * file `FhError` 6, one replaced between the check and its opening `"same-file"`); replaced
+   * later, the status is `refused` with `MIGRATE.input-changed`. The temporary file is created only once pass 1 says there is output; one
    * that cannot be created (a read-only directory) is `FhError` 6. A check (`check: true`)
    * takes a null `output`; a check with an output, or a null `output` without a check, is
    * `FhError` 3 `"bad-options"`.
    */
   migrateFile(
-    input: string,
-    output: string | null,
-    options?: MigrateOptions & { report?: string; ledgers?: string[]; patch?: string; chunkSize?: number },
+    input: FilePath,
+    output: FilePath | null,
+    options?: MigrateOptions & { report?: FilePath; ledgers?: FilePath[]; patch?: FilePath; chunkSize?: number },
   ): Promise<Omit<MigrateResult, "output">>;
   /**
    * The ledger document (M8, a string) with `entry` (a migrate document's `ledger_entry`, or null)
@@ -690,24 +698,26 @@ export declare class MigrateStream {
 /**
  * Check the named paths of one migrate call (Node only; M13.1): two that are the same file
  * (identity, or a new path's parent and folded name) are `FhError` 3 with reason `"same-file"`;
- * an output, report or ledger that exists and is not a regular file is reason `"bad-options"`.
+ * an output, report or ledger that exists and is not a regular file, or that names an open
+ * descriptor (`/dev/stdout`, `/dev/fd/N`), is reason `"bad-options"`.
  */
 export declare function checkPaths(paths: {
-  input?: string;
-  output?: string;
-  report?: string;
-  ledgers?: string[];
-  patch?: string;
+  input?: FilePath;
+  output?: FilePath;
+  report?: FilePath;
+  ledgers?: FilePath[];
+  patch?: FilePath;
 }): Promise<void>;
 
 /**
  * A file written beside its target and renamed into place (Node only; M10.6). `close` without a
- * `commit` deletes the temporary file. A temporary file that cannot be created is `FhError` 6.
+ * `commit`, or a write that fails, deletes the temporary file. A temporary file that cannot be created is `FhError` 6.
  */
 export declare class AtomicOutput {
-  static create(target: string): Promise<AtomicOutput>;
-  readonly target: string;
-  readonly temporary: string;
+  static create(target: FilePath): Promise<AtomicOutput>;
+  readonly target: FilePath;
+  /** A string, or the name's bytes when it is not UTF-8. */
+  readonly temporary: string | Uint8Array;
   write(bytes: Uint8Array | ArrayBuffer | ArrayBufferView): Promise<void>;
   commit(): Promise<void>;
   close(): Promise<void>;
