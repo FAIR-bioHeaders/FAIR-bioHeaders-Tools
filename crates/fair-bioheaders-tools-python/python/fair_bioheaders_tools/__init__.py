@@ -879,10 +879,10 @@ class _Descriptor:
         _flush_standard_streams()
         try:
             self.stream = os.fdopen(os.dup(number), "wb", buffering=0)
-        except (OSError, OverflowError) as error:
-            raise OSError(
-                getattr(error, "errno", None) or 9, f"{path}: {error}"
-            ) from None
+        except OverflowError:  # past a C int: no descriptor has this number
+            raise OSError(errno.EBADF, f"{path}: {os.strerror(errno.EBADF)}") from None
+        except OSError as error:
+            raise OSError(error.errno or errno.EBADF, f"{path}: {error}") from None
 
     def __enter__(self):
         return self.stream
@@ -1039,8 +1039,11 @@ def _replace(path: str, payload: bytes) -> None:
         _write_existing(target, payload, regular=False)
         return
     if os.path.basename(target) in ("", os.curdir, os.pardir):
-        # `new.fa/` names a directory, and there is none.
-        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+        # `new.fa/` names a directory, and there is none (the engine's codes).
+        code = (
+            errno.ENOTDIR if target and not os.path.basename(target) else errno.ENOENT
+        )
+        raise OSError(code, os.strerror(code), path)
     # Never set-user-ID, set-group-ID or sticky. Not on Windows, whose only
     # bit is read-only.
     mode = None if status is None or os.name == "nt" else status.st_mode & 0o777
@@ -1054,13 +1057,13 @@ def _replace(path: str, payload: bytes) -> None:
     except OSError as error:
         raise _about(error, path) from None
     try:
-        with os.fdopen(descriptor, "wb") as stream:
-            if mode is not None:
-                os.chmod(temporary, mode)  # os.open() applied the umask
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
         try:
+            with os.fdopen(descriptor, "wb") as stream:
+                if mode is not None:
+                    os.fchmod(descriptor, mode)  # os.open() applied the umask
+                stream.write(payload)
+                stream.flush()
+                os.fsync(descriptor)
             os.replace(temporary, target)
         except OSError as error:
             raise _about(error, path) from None
@@ -1221,7 +1224,9 @@ class Engine:
           position. One other than ``bytes`` (``bytearray``, ``memoryview``,
           ``mmap``) is copied once first.
         - gzip/BGZF input is decompressed; the payload is always plain.
-        - A directory and a metadata container raise :class:`ValueError`.
+        - A metadata container raises :class:`ValueError`. So does a directory
+          when ``output`` is a path; otherwise it is the system's
+          :class:`OSError`.
 
         **Without** ``output`` the payload is returned in
         :attr:`StripResult.payload`. It is buffered whole in memory (roughly

@@ -9,6 +9,7 @@ those the wrapper writes itself (everything else).
 ``python test_file_safety.py CASE WRITER`` runs one case in this process, for
 the cases about its standard output."""
 
+import errno
 import io
 import json
 import os
@@ -325,8 +326,22 @@ def test_descriptor_numbers_are_the_engines():
 def test_a_number_past_any_descriptor_is_an_ordinary_path(engine):
     """5,000 digits raised Python's integer-string ``ValueError``."""
     for digits in (10, 11, 5000):
-        with pytest.raises(OSError):
-            engine.strip(BODY, output="/dev/fd/" + "9" * digits)
+        path = "/dev/fd/" + "9" * digits
+        with pytest.raises(OSError) as raised:
+            engine.strip(BODY, output=path)
+        # An ordinary path's error has the path; a descriptor's has not.
+        assert raised.value.filename == path
+        if sys.platform == "linux" and digits < 5000:
+            assert isinstance(raised.value, FileNotFoundError)
+
+
+def test_a_number_that_is_not_open(engine):
+    if os.name == "nt":
+        return  # the session forbids skips; no /dev/fd
+    for number in (2**31, 2**32 - 1):
+        with pytest.raises(OSError, match=f"/dev/fd/{number}: Bad file") as raised:
+            engine.strip(BODY, output=f"/dev/fd/{number}")
+        assert raised.value.errno == errno.EBADF
 
 
 # ----------------------------------------------------------------- the wrapper
@@ -354,7 +369,9 @@ def test_an_output_that_ends_in_a_separator_replaces_nothing(tmp_path, writer):
     source = tmp_path / "in.fa"
     source.write_bytes(BODY)
     (tmp_path / "old.fa").write_bytes(b"old\n")
-    names = ["old.fa/", "new.fa/", "new.fa/."]
+    names = ["old.fa/", "new.fa/"]
+    if os.name != "nt":  # Windows itself reads `new.fa/.` as `new.fa`
+        names.append("new.fa/.")
     if HOLDS["needs-symlink-privilege"]:
         os.symlink("new.fa/", tmp_path / "link")
         names += ["link", "link/"]
@@ -402,17 +419,20 @@ def test_the_temporary_name(tmp_path, monkeypatch, writer):
     assert taken.read_bytes() == b"kept" and output.read_bytes() == b"old\n"
 
 
+@pytest.mark.parametrize("step", ["replace", "fsync", "fchmod"])
 @pytest.mark.parametrize("writer", ["strip-bytes", "combine-bytes"])
-def test_a_failed_rename_leaves_no_file(tmp_path, monkeypatch, writer):
+def test_a_failed_step_leaves_no_file(tmp_path, monkeypatch, writer, step):
+    if step == "fchmod" and os.name == "nt":
+        return  # the session forbids skips; not called there
     source, output = tmp_path / "in.fa", tmp_path / "out.fa"
     source.write_bytes(BODY)
     output.write_bytes(b"old\n")
     before = _tree(tmp_path)
 
-    def fails(a, b):
-        raise PermissionError(13, "Permission denied", a)
+    def fails(*_):
+        raise PermissionError(errno.EACCES, "Permission denied", "another name")
 
-    monkeypatch.setattr(os, "replace", fails)
+    monkeypatch.setattr(os, step, fails)
     with pytest.raises(PermissionError) as raised:
         WRITERS[writer](source, output)
     assert raised.value.filename == str(output)

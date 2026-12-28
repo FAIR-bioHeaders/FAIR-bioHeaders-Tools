@@ -229,7 +229,7 @@ lines in its description.
 - [X] T080 [US3] Add `crates/fair-bioheaders-tools-python/tests/test_file_safety.py` running the `replace-or-in-place` cases through the wrapper
 - [X] T081 [US3] Mask with `0o777` instead of `stat.S_IMODE` (`crates/fair-bioheaders-tools-python/python/fair_bioheaders_tools/__init__.py:963`; F1) and name the temporary file `.NAME.fhstrip-XXXXXX` (F7)
 - [X] T082 [US5] Make `_descriptor_number` (`__init__.py:885-898`) agree with the engine: `None` past `u32::MAX`, for empty or non-ASCII digits, and for `bytes` paths without raising (D5, F8); add the ≥ 20-path table test of SC-009
-- [ ] T083 [US6] Bug-hunt review of the wrapper's file paths
+- [X] T083 [US6] Bug-hunt review of the wrapper's file paths
 
 ---
 
