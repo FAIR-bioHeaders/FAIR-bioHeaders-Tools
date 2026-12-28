@@ -41,6 +41,9 @@ crc32fast = { version = "1", default-features = false, features = ["std"] }
 # unicodedata may lag, and those differences are pinned in the FHGM parity lane.
 unicode-normalization = { version = "0.1", default-features = false, features = ["std"] }
 sha2 = { version = "0.10", default-features = false, features = ["std"] }
+# Windows only: file identity by volume serial number and file index, which
+# stable `std` does not give (specs/021 D1).
+same-file = "1"
 data-encoding = { version = "2", default-features = false, features = ["std"] }
 pyo3 = { version = "0.30", default-features = false, features = ["macros", "extension-module", "abi3-py39"] }
 # JSON-LD dependency adoption (Tools#210/#214): released 0.21.4 declares MSRV 1.83.

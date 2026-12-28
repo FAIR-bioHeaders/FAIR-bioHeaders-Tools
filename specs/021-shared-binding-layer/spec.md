@@ -418,7 +418,8 @@ filed.
   identity in `check_paths`, in the opened-input recheck, and in strip and combine's `same_file`
   (`crates/fair-bioheaders-tools/src/strip.rs:1318-1330`, today canonical paths, then equal size
   and times); the canonical-path
-  fallback MUST remain only for targets that are neither Unix nor Windows.
+  fallback MUST remain only for targets that are neither Unix nor Windows, and on Windows for a
+  file that cannot be opened to read its index.
 - **FR-031**: The engine MUST stay `#![forbid(unsafe_code)]`; the new dependency MUST pass
   `cargo-deny`, its supply-chain status MUST be recorded from the supplemental (non-gating)
   `cargo-vet` lane, and it MUST NOT appear in non-Windows builds (checked with

@@ -100,6 +100,8 @@ mod pointer;
 mod style;
 
 pub use crate::fsafe::{AtomicOutput, MigratePaths, check_paths};
+#[cfg(all(test, any(unix, windows)))]
+pub(crate) use file::tests_hook::symlink as tests_symlink;
 pub use file::{MigratePhase, MigrateStream, PathMigration};
 pub use ledger::{Ledger, LedgerEntry, LedgerSource};
 pub use pointer::{Edit, PatchOperation, Pointer};

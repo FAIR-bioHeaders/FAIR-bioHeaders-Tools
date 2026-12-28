@@ -741,15 +741,9 @@ def test_check_paths_collisions(engine, parent, tmp_path):
         assert error.value.code == "same-file", (args, kwargs)
         assert error.value.document["status"] == "usage-error"
     os.link(source, tmp_path / "hard.fa")
-    if sys.platform == "win32":
-        # The Windows identity is the canonical path (M13.1's open gap: the
-        # volume serial number and file index are not in stable std), so a
-        # hard link is another file there.
+    with pytest.raises(fht.MigrateUsageError) as error:
         fht.migrate_check_paths(source, tmp_path / "hard.fa")
-    else:
-        with pytest.raises(fht.MigrateUsageError) as error:
-            fht.migrate_check_paths(source, tmp_path / "hard.fa")
-        assert error.value.code == "same-file"
+    assert error.value.code == "same-file"
     # A report or ledger target that is not a regular file: bad-options.
     (tmp_path / "dir").mkdir()
     with pytest.raises(fht.MigrateUsageError) as error:

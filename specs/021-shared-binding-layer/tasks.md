@@ -193,12 +193,12 @@ lines in its description.
 
 ## Phase 17: User Story 4 — PR-17 Windows identity and gating (D1, D2, D3)
 
-- [ ] T064 [US4] Add `same-file = "1"` under `[target.'cfg(windows)'.dependencies]` in `crates/fair-bioheaders-tools/Cargo.toml`; update `Cargo.lock` and `crates/fair-bioheaders-tools-wasm/Cargo.lock` (`tests/lockfile.rs` must agree)
-- [ ] T065 [US4] Use `same_file::Handle` for Windows identity in `fsafe.rs` (`check_paths`, the opened-input recheck that `opened_identity` skips today) and in strip and combine's `same_file` (`strip.rs:1306-1331`; F4, F10)
-- [ ] T066 [P] [US4] Add `cfg(windows)` tests in `crates/fair-bioheaders-tools/src/fsafe.rs` tests: hard links refused, opened-input recheck, read-only target kept, case-variant new names, unpaired-surrogate name kept (FR-033)
-- [ ] T067 [P] [US4] Confirm `cargo deny check` passes (MIT and Apache-2.0 are already allowed in `deny.toml`; edit only if it fails); record the supplemental `cargo-vet` lane's output for the three crates in the PR (the lane is non-gating, with no `supply-chain/` store); list `same-file`, `winapi-util` and `windows-sys` in `crates/fair-bioheaders-tools-python/THIRD-PARTY-LICENSES.yaml` and the C ABI notices for Windows artifacts only; confirm `cargo tree --target x86_64-unknown-linux-gnu` has none of them (FR-031)
-- [ ] T068 [P] [US4] Rewrite the Windows identity text in `specs/020-spec-v1-support/contracts/migrate.md` (lines 1209-1215, 1241, 1409, 1734) to the D1 rule and mark the gap closed in the T054a item 8 notes of `specs/020-spec-v1-support/tasks.md` (lines 307-313, 365-368) (D2, SC-011)
-- [ ] T069 [US4] Fix the remaining items of `specs/021-shared-binding-layer/windows-triage.md` (or file them, per plan risk 3); make `test-windows` gating in `rust-ok` in `.github/workflows/rust.yml` (SC-010)
+- [X] T064 [US4] Add `same-file = "1"` under `[target.'cfg(windows)'.dependencies]` in `crates/fair-bioheaders-tools/Cargo.toml`; update `Cargo.lock` and `crates/fair-bioheaders-tools-wasm/Cargo.lock` (`tests/lockfile.rs` must agree)
+- [X] T065 [US4] Use `same_file::Handle` for Windows identity in `fsafe.rs` (`check_paths`, the opened-input recheck that `opened_identity` skips today) and in strip and combine's `same_file` (`strip.rs:1306-1331`; F4, F10)
+- [X] T066 [P] [US4] Add `cfg(windows)` tests in `crates/fair-bioheaders-tools/src/fsafe.rs` tests: hard links refused, opened-input recheck, read-only target kept, case-variant new names, unpaired-surrogate name kept (FR-033)
+- [X] T067 [P] [US4] Confirm `cargo deny check` passes (MIT and Apache-2.0 are already allowed in `deny.toml`; edit only if it fails); record the supplemental `cargo-vet` lane's output for the three crates in the PR (the lane is non-gating, with no `supply-chain/` store); list `same-file`, `winapi-util` and `windows-sys` in `crates/fair-bioheaders-tools-python/THIRD-PARTY-LICENSES.yaml` and the C ABI notices for Windows artifacts only; confirm `cargo tree --target x86_64-unknown-linux-gnu` has none of them (FR-031)
+- [X] T068 [P] [US4] Rewrite the Windows identity text in `specs/020-spec-v1-support/contracts/migrate.md` (lines 1209-1215, 1241, 1409, 1734) to the D1 rule and mark the gap closed in the T054a item 8 notes of `specs/020-spec-v1-support/tasks.md` (lines 307-313, 365-368) (D2, SC-011)
+- [X] T069 [US4] Fix the remaining items of `specs/021-shared-binding-layer/windows-triage.md` (or file them, per plan risk 3); make `test-windows` gating in `rust-ok` in `.github/workflows/rust.yml` (SC-010)
 
 **Checkpoint**: US4 is complete for the engine.
 

@@ -2163,7 +2163,8 @@ class PathMigration:
     check) the output is written and synced to a temporary file
     ``.NAME.fhmigrate-XXXXXX`` beside the target; :meth:`commit` renames it
     into place. Leaving a ``with`` block, or :meth:`close`, without a
-    commit deletes it. Host misuse (a second commit, a commit after
+    commit deletes it. On Windows the input stays open until then, so
+    nothing can be renamed over it. Host misuse (a second commit, a commit after
     :meth:`close`, the ledger before a successful commit) raises
     ``RuntimeError``."""
 

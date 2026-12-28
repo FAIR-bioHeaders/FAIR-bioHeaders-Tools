@@ -1208,9 +1208,12 @@ every pair of named paths that are given:
 
 - Two paths that exist are the same file when their file identities are equal: device and inode
   on Unix (`stat`, after symbolic links are followed, so hard links and links are caught). On
-  other hosts (Windows) the identity is the canonical path (`std::fs::canonicalize`): the volume
-  serial number and file index of `GetFileInformationByHandle` are not reachable from stable
-  `std` (an open gap: it needs a `windows-sys` dependency or a later `std`). On a file system
+  Windows it is the volume serial number and file index of `GetFileInformationByHandle`, read
+  through the `same-file` crate with the file held open, so hard links and links are caught
+  there too; a volume that gives distinct files one index (some network and cloud drives) makes
+  them the same file, which is refused. On any other host, and for a Windows file that cannot be
+  opened, the identity is the canonical path (`std::fs::canonicalize`).
+  On a file system
   that folds case or normalisation itself (the macOS and Windows defaults), an existing file
   named in another case or form is the same file by identity.
 - Two paths that do not exist yet are the same when their parent directories resolve to the same
