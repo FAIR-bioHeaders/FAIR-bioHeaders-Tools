@@ -314,29 +314,31 @@ test("every case that applies here ran (FS-12)", { skip: !MODULE }, () => {
   assert.deepEqual([...ran].sort(), expected.sort());
 });
 
-test("an output that ends in a separator never replaces the file before it", { skip: !MODULE || windows }, async () => {
+test("an output that ends in a separator never replaces the file before it", { skip: !MODULE }, async () => {
   await scratch(async (dir) => {
     const input = join(dir, "in.fa");
     fs.writeFileSync(input, MIGRATES);
     fs.writeFileSync(join(dir, "out.fa"), "before");
-    fs.symlinkSync("in.fa", join(dir, "link"));
-    fs.symlinkSync("in.fa/", join(dir, "to-in"));
-    fs.symlinkSync("new.fa/", join(dir, "to-new"));
     fs.mkdirSync(join(dir, "d"));
-    fs.symlinkSync("d/", join(dir, "to-d"));
+    const links = canLink ? { link: "in.fa", "to-in": "in.fa/", "to-new": "new.fa/", "to-d": "d/" } : {};
+    for (const [name, to] of Object.entries(links)) fs.symlinkSync(linkText(to), join(dir, name));
+    const names = ["in.fa/", "in.fa//", "out.fa/", "new.fa/"];
+    // Windows itself reads `in.fa/.` as `in.fa`.
+    names.push(...(windows ? ["in.fa\\", "new.fa\\"] : ["in.fa/."]));
+    if (canLink) names.push("link/", "to-in", "to-new");
     const io = (x) => x instanceof FhError && x.code === 6;
-    for (const p of ["in.fa/", "in.fa//", "link/", "out.fa/", "new.fa/", "in.fa/.", "to-in", "to-new"].map((p) => `${dir}/${p}`)) {
+    for (const p of names.map((p) => `${dir}/${p}`)) {
       await assert.rejects(engine().migrateFile(input, p), io, p);
       await assert.rejects(AtomicOutput.create(p), io, p);
       await assert.rejects(AtomicOutput.create(Buffer.from(p)), io, p);
       if (!p.endsWith(".")) await assert.rejects(checkPaths({ input, output: `${dir}/x`, report: p }), io, p);
     }
-    for (const d of ["d/", "to-d", "to-d/"]) {
+    for (const d of ["d/", ...(canLink ? ["to-d", "to-d/"] : [])]) {
       await assert.rejects(engine().migrateFile(input, `${dir}/${d}`), (x) => x.reason === "bad-options", d);
     }
     assert.deepEqual(fs.readFileSync(input), MIGRATES);
     assert.equal(fs.readFileSync(join(dir, "out.fa"), "utf8"), "before");
-    assert.deepEqual(fs.readdirSync(dir).sort(), ["d", "in.fa", "link", "out.fa", "to-d", "to-in", "to-new"]);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ["d", "in.fa", "out.fa", ...Object.keys(links)].sort());
   });
 });
 
