@@ -169,7 +169,20 @@ pub fn symlink(to: &Path, at: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 pub fn symlink(to: &Path, at: &Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_file(to, at)
+    let target = at.parent().unwrap().join(to);
+    if target.is_dir() {
+        std::os::windows::fs::symlink_dir(to, at)
+    } else {
+        std::os::windows::fs::symlink_file(to, at)
+    }
+}
+
+/// A link's text. The cases write `/`; Windows follows only `\\` in one.
+fn link_text(name: &Json) -> OsString {
+    match name.as_str() {
+        Some(text) if cfg!(windows) => text.replace('/', "\\").into(),
+        _ => os_name(name),
+    }
 }
 
 fn set_mode(path: &Path, mode: u32) {
@@ -196,7 +209,7 @@ pub fn set_up(dir: &Path, case: &Json) {
         match text(step, "op") {
             "dir" => std::fs::create_dir(&at).unwrap(),
             "file" => std::fs::write(&at, text(step, "bytes")).unwrap(),
-            "symlink" => symlink(Path::new(&os_name(&step["to"])), &at).unwrap(),
+            "symlink" => symlink(Path::new(&link_text(&step["to"])), &at).unwrap(),
             "hardlink" => std::fs::hard_link(path(dir, &step["to"]), &at).unwrap(),
             "fifo" => {
                 let made = std::process::Command::new("mkfifo").arg(&at).status();
@@ -357,7 +370,7 @@ pub fn differences(
             }
         }
         if let Some(to) = check.get("link_to") {
-            if now.link.as_deref() != Some(Path::new(&os_name(to))) {
+            if now.link.as_deref() != Some(Path::new(&link_text(to))) {
                 bad(format!("links to {:?}", now.link));
             }
         }

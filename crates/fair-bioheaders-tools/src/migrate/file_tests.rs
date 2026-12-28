@@ -2161,7 +2161,7 @@ fn the_output_budget_applies_after_the_first_pass_too() {
     assert_eq!(m.output_bytes, output_bytes);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn an_input_replaced_by_a_rename_between_the_passes_is_input_changed() {
     let engine = engine();
@@ -2185,7 +2185,7 @@ fn an_input_replaced_by_a_rename_between_the_passes_is_input_changed() {
     assert!(!dir.join("out.fa").exists() && strays(&dir).is_empty());
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn an_output_that_becomes_the_input_is_same_file() {
     let engine = engine();
@@ -2213,7 +2213,7 @@ fn an_output_that_becomes_the_input_is_same_file() {
     let pending = engine
         .migrate_path(Container::Fasta, &paths, &MigrateOptions::default())
         .unwrap();
-    std::os::unix::fs::symlink(&input, &out).unwrap();
+    super::file::tests_hook::symlink(&input, &out);
     let e = pending.commit().unwrap_err();
     assert_eq!(e.usage_code(), Some(UsageCode::SameFile), "{e}");
     assert_eq!(std::fs::read(&input).unwrap(), original);
@@ -2272,10 +2272,10 @@ fn a_test_change_is_for_one_input_and_is_not_replaced() {
 }
 
 #[path = "../../tests/file_safety_cases/mod.rs"]
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(not(any(unix, windows)), allow(dead_code))]
 mod file_safety_cases;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn every_race_case_that_holds_here_passes() {
     use super::file::tests_hook::{self, Change, Moment};

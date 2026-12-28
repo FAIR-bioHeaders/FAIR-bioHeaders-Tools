@@ -1889,7 +1889,6 @@ pub(crate) mod tests_hook {
     use std::path::{Path, PathBuf};
 
     /// When it happens (specs/021 contracts/host-file-safety.md FS-7).
-    #[cfg_attr(not(unix), allow(dead_code))]
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub(crate) enum Moment {
         /// After the path check, before the input is opened.
@@ -1900,8 +1899,7 @@ pub(crate) mod tests_hook {
         BeforeCommit,
     }
 
-    /// What happens. Only Unix tests use the last two.
-    #[cfg_attr(not(unix), allow(dead_code))]
+    /// What happens.
     pub(crate) enum Change {
         /// The input's bytes are rewritten in place.
         Rewrite(Vec<u8>),
@@ -1909,6 +1907,16 @@ pub(crate) mod tests_hook {
         Replace(Vec<u8>),
         /// The output target becomes a symbolic link to the input.
         LinkOutputToInput,
+    }
+
+    /// A symbolic link at `at` to the file `to`.
+    pub(crate) fn symlink(to: &Path, at: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(to, at).unwrap();
+        #[cfg(not(any(unix, windows)))]
+        panic!("no link from {at:?} to {to:?} on this host");
     }
 
     thread_local! {
@@ -1935,14 +1943,11 @@ pub(crate) mod tests_hook {
     }
 
     /// Whether what was set has been done.
-    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn done() -> bool {
         NEXT.with(|n| n.borrow().is_none())
     }
 
     pub(super) fn at(moment: Moment, input: &Path, output: Option<&Path>) {
-        #[cfg(not(unix))]
-        let _ = output; // Only the Unix link case uses it.
         let next = NEXT.with(|n| {
             n.borrow_mut()
                 .take_if(|(when, of, _)| *when == moment && of == input)
@@ -1957,12 +1962,10 @@ pub(crate) mod tests_hook {
                 std::fs::write(&new, bytes).unwrap();
                 std::fs::rename(&new, &input).unwrap();
             }
-            Change::LinkOutputToInput =>
-            {
-                #[cfg(unix)]
+            Change::LinkOutputToInput => {
                 if let Some(output) = output {
                     let _ = std::fs::remove_file(output);
-                    std::os::unix::fs::symlink(&input, output).unwrap();
+                    symlink(&input, output);
                 }
             }
         }
