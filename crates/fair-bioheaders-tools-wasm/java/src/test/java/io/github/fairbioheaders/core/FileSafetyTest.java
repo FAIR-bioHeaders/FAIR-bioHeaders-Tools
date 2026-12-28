@@ -158,6 +158,9 @@ class FileSafetyTest {
                     Files.delete(link);
                     yield true;
                 } catch (IOException | UnsupportedOperationException e) {
+                    // Only a Windows user may lack the privilege; CI's has it, so no case is
+                    // left out there unnoticed.
+                    assertTrue(System.getenv("CI") == null, "no symbolic links here: " + e);
                     yield false;
                 }
             }

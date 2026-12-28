@@ -28,6 +28,9 @@ const windows = process.platform === "win32";
 
 test("the module is present (FH_WASM_REQUIRE)", { skip: process.env.FH_WASM_REQUIRE !== "1" }, () => {
   assert.ok(MODULE, "FH_WASM_MODULE is not set");
+  // Only a Windows user may lack the privilege; CI's has it, so no case is
+  // left out there unnoticed.
+  assert.ok(canLink || !process.env.CI, "no symbolic links here");
 });
 
 let own;

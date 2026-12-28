@@ -305,6 +305,8 @@ def test_shared_case(tmp_path, case, writer):
 def test_the_shared_cases_ran():
     """No case is lost to a tag or a profile this file reads wrongly."""
     ran = {case["id"] for case, _ in CASES}
+    # Only a Windows user may lack the privilege; CI's has it.
+    assert HOLDS["needs-symlink-privilege"] or not os.environ.get("CI")
     assert {"new-target", "existing-target", "write-over-the-input-by-path"} <= ran
     if sys.platform == "linux":
         assert len(ran) >= (26 if HOLDS["root-skips"] else 24), sorted(ran)
