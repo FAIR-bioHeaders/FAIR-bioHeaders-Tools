@@ -146,7 +146,7 @@ Defined by [contracts/file-safety-cases.schema.json](contracts/file-safety-cases
 | `hook` | optional race step: `replace-input-after-check`, `replace-input-between-passes`, `make-output-the-input-before-commit` |
 | `expect.result` | `ok`, `bad-options`, `same-file`, `io` (code 6), `state` (code 5), `input-changed` (a `migrate` status, FS-7) |
 | `expect.roles` | for a `replace-only` `same-file`: the two roles named, order-free (none for `replace-or-in-place`) |
-| `expect.fs` | assertions after the call: `bytes`, `mode` (masked `0o777`), `is_link`, `link_to`, `exists`, `no_temporary` (no `.*.fh*-??????` beside the target), `unchanged` (the schema's names) |
+| `expect.fs` | assertions after the call: `bytes`, `mode` (all of `0o7777`, so a set-user-ID, set-group-ID or sticky bit left is a failure), `is_link`, `link_to`, `exists`, `no_temporary` (no `.*.fh*-??????` beside the target), `unchanged` (the schema's names) |
 
 State: a case is *applicable* to a runner when its profile is the runner's and every tag holds on
 the runner's platform; an applicable case that the runner skips fails the run (SC-007).

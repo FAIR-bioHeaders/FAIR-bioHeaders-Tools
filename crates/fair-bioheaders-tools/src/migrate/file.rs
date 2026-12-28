@@ -1554,6 +1554,9 @@ struct Pending {
     target: std::path::PathBuf,
     /// The identity of the input as opened (Unix).
     input: Option<paths::Identity>,
+    /// The input as named, for the test hook.
+    #[cfg(test)]
+    named: std::path::PathBuf,
 }
 
 impl PathMigration {
@@ -1566,6 +1569,12 @@ impl PathMigration {
     pub fn commit(self) -> Result<Migration, MigrateError> {
         let PathMigration { migration, pending } = self;
         if let Some(pending) = pending {
+            #[cfg(test)]
+            tests_hook::at(
+                tests_hook::Moment::BeforeCommit,
+                &pending.named,
+                Some(&pending.target),
+            );
             crate::engine::guard(|| target_is_not_input(&pending.target, pending.input.as_ref()))
                 .map_err(|e| e.with_context(&migration))?;
             pending
@@ -1711,6 +1720,12 @@ impl Engine {
                 _ => {}
             }
             let seen = paths::check_paths_identity(paths)?;
+            #[cfg(test)]
+            tests_hook::at(
+                tests_hook::Moment::AfterCheck,
+                &paths.input,
+                paths.output.as_deref(),
+            );
             let input = paths.input.as_path();
             // One handle serves both passes (rewound for pass 2): the
             // second read is of the file the first read.
@@ -1742,7 +1757,11 @@ impl Engine {
             let mut core = Core::new(self, container, Cow::Borrowed(options), &mut every_step)?;
             read_all(&mut file, input, |chunk| core.hash(chunk))?;
             #[cfg(test)]
-            tests_hook::between_passes(input, paths.output.as_deref());
+            tests_hook::at(
+                tests_hook::Moment::BetweenPasses,
+                &paths.input,
+                paths.output.as_deref(),
+            );
             let phase = core.end_hash()?;
             let MigratePhase::Write { .. } = phase else {
                 let MigratePhase::Done(m) = phase else {
@@ -1804,6 +1823,8 @@ impl Engine {
                 output,
                 target: target.to_path_buf(),
                 input: opened,
+                #[cfg(test)]
+                named: input.to_path_buf(),
             });
             Ok(PathMigration { migration, pending })
         })
@@ -1854,9 +1875,21 @@ pub(crate) mod tests_hook {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
 
-    /// What happens between the passes. Only Unix tests use the last two.
+    /// When it happens (specs/021 contracts/host-file-safety.md FS-7).
     #[cfg_attr(not(unix), allow(dead_code))]
-    pub(crate) enum Between {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Moment {
+        /// After the path check, before the input is opened.
+        AfterCheck,
+        /// After pass 1.
+        BetweenPasses,
+        /// In `commit`, before the output is checked again.
+        BeforeCommit,
+    }
+
+    /// What happens. Only Unix tests use the last two.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) enum Change {
         /// The input's bytes are rewritten in place.
         Rewrite(Vec<u8>),
         /// The input is replaced by a new file, renamed over it.
@@ -1866,47 +1899,56 @@ pub(crate) mod tests_hook {
     }
 
     thread_local! {
-        static BETWEEN: RefCell<Option<(PathBuf, Between)>> = const { RefCell::new(None) };
+        static NEXT: RefCell<Option<(Moment, PathBuf, Change)>> = const { RefCell::new(None) };
     }
 
     /// Replace `path`'s bytes with `bytes` between the two passes of the
     /// next `migrate_path` of `path` on this thread.
     pub(crate) fn change_between_passes(path: &Path, bytes: Vec<u8>) {
-        set_between(path, Between::Rewrite(bytes));
+        set(Moment::BetweenPasses, path, Change::Rewrite(bytes));
     }
 
-    /// Do `what` between the two passes of the next `migrate_path` of
-    /// `path` on this thread.
-    pub(crate) fn set_between(path: &Path, what: Between) {
-        BETWEEN.with(|b| *b.borrow_mut() = Some((path.to_path_buf(), what)));
+    /// Do `what` at `moment` of the next `migrate_path` of `input` on this
+    /// thread (and of its commit). One change at a time: setting another
+    /// before the first has happened is a mistake in the test.
+    pub(crate) fn set(moment: Moment, input: &Path, what: Change) {
+        let waiting = NEXT.with(|n| n.replace(Some((moment, input.to_path_buf(), what))));
+        if let Some((_, input, _)) = waiting {
+            panic!("the change set for {input:?} has not happened");
+        }
     }
 
-    pub(super) fn between_passes(path: &Path, output: Option<&Path>) {
+    /// Whether what was set has been done.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) fn done() -> bool {
+        NEXT.with(|n| n.borrow().is_none())
+    }
+
+    pub(super) fn at(moment: Moment, input: &Path, output: Option<&Path>) {
         #[cfg(not(unix))]
         let _ = output; // Only the Unix link case uses it.
-        BETWEEN.with(|b| {
-            let Some((input, what)) = b.borrow_mut().take() else {
-                return;
-            };
-            if input != path {
-                return;
-            }
-            match what {
-                Between::Rewrite(bytes) => std::fs::write(path, bytes).unwrap(),
-                Between::Replace(bytes) => {
-                    let new = path.with_extension("replacement");
-                    std::fs::write(&new, bytes).unwrap();
-                    std::fs::rename(&new, path).unwrap();
-                }
-                Between::LinkOutputToInput =>
-                {
-                    #[cfg(unix)]
-                    if let Some(output) = output {
-                        let _ = std::fs::remove_file(output);
-                        std::os::unix::fs::symlink(path, output).unwrap();
-                    }
-                }
-            }
+        let next = NEXT.with(|n| {
+            n.borrow_mut()
+                .take_if(|(when, of, _)| *when == moment && of == input)
         });
+        let Some((_, input, what)) = next else {
+            return;
+        };
+        match what {
+            Change::Rewrite(bytes) => std::fs::write(&input, bytes).unwrap(),
+            Change::Replace(bytes) => {
+                let new = input.with_extension("replacement");
+                std::fs::write(&new, bytes).unwrap();
+                std::fs::rename(&new, &input).unwrap();
+            }
+            Change::LinkOutputToInput =>
+            {
+                #[cfg(unix)]
+                if let Some(output) = output {
+                    let _ = std::fs::remove_file(output);
+                    std::os::unix::fs::symlink(&input, output).unwrap();
+                }
+            }
+        }
     }
 }
