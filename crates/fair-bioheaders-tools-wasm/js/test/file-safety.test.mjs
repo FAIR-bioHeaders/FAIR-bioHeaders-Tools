@@ -46,7 +46,16 @@ function at(dir, name) {
   assert.ok(name.bytes_hex !== undefined && !windows, `a name this host cannot have: ${JSON.stringify(name)}`);
   return Buffer.concat([Buffer.from(`${dir}/`), Buffer.from(name.bytes_hex, "hex")]);
 }
-const key = (p) => Buffer.from(p).toString("latin1");
+const slashes = (p) => (windows ? p.replaceAll("\\", "/") : p);
+const key = (p) => slashes(Buffer.from(p).toString("latin1"));
+// Another process puts a new file in the place of `input`, which may be open.
+// Windows renames nothing over an open file, but lets it be moved away.
+function replaceInput(input, bytes) {
+  fs.writeFileSync(`${input}.new`, bytes);
+  if (windows) fs.renameSync(input, `${input}.old`);
+  fs.renameSync(`${input}.new`, input);
+  if (windows) fs.rmSync(`${input}.old`);
+}
 // A link's text. The cases write `/`; Windows follows only `\` in one.
 const linkText = (name) => (typeof name === "string" ? (windows ? name.replaceAll("/", "\\") : name) : name.absolute);
 
@@ -55,7 +64,7 @@ async function scratch(fn) {
   try {
     return await fn(dir);
   } finally {
-    for (const [p, e] of tree(dir)) if (e.kind === "dir") fs.chmodSync(Buffer.from(p, "latin1"), 0o755);
+    for (const [p, e] of tree(dir)) if (e.kind === "dir" || (windows && e.kind === "file")) fs.chmodSync(Buffer.from(p, "latin1"), 0o755);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -176,15 +185,12 @@ function outcomeOf(e) {
 // Another process at a moment of `migrateFile`: right before the input is
 // opened, after the first pass, and before the commit.
 function interfere(e, hook, { input, output }) {
-  const replace = () => {
-    fs.writeFileSync(`${input}.new`, fs.readFileSync(input));
-    fs.renameSync(`${input}.new`, input);
-  };
+  const replace = () => replaceInput(input, fs.readFileSync(input));
   let done = 0;
   if (hook === "replace-input-after-check") {
     const { open } = fsp;
     fsp.open = async (...args) => {
-      if (String(args[0]) === input && done++ === 0) replace();
+      if (slashes(String(args[0])) === slashes(input) && done++ === 0) replace();
       return open(...args);
     };
     syncBuiltinESMExports();
@@ -364,10 +370,7 @@ test("an input replaced after the first pass or during the second is input-chang
             const real = stream[method];
             stream[method] = (...args) => {
               const r = real.apply(stream, args);
-              if (!done) {
-                fs.writeFileSync(`${input}.new`, bytes);
-                fs.renameSync(`${input}.new`, input);
-              }
+              if (!done) replaceInput(input, bytes);
               done = true;
               return r;
             };
@@ -406,6 +409,52 @@ test("as on Windows: a new output is put in place, a read-only one kept (FS-8)",
       Object.defineProperty(process, "platform", platform);
     }
     assert.equal(fs.readdirSync(dir).length, 3);
+  });
+});
+
+// libuv 1.49 and 1.50 on Windows: `stat` of a path gives 0 (NTFS) or a part of
+// the file's id (ReFS) for the device, `fstat` the volume's number.
+test("as on Windows: a device number that `stat` gets wrong does not make one file two", { skip: !MODULE || windows }, async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  const versions = Object.getOwnPropertyDescriptor(process, "versions");
+  const { stat } = fsp;
+  const as = async (uv, dev, fn) => {
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    Object.defineProperty(process, "versions", { ...versions, value: { ...process.versions, uv } });
+    fsp.stat = async (...args) => {
+      const st = await stat(...args);
+      if (typeof st.dev === "bigint") st.dev = dev;
+      return st;
+    };
+    syncBuiltinESMExports();
+    try {
+      await scratch(fn);
+    } finally {
+      fsp.stat = stat;
+      syncBuiltinESMExports();
+      Object.defineProperty(process, "platform", platform);
+      Object.defineProperty(process, "versions", versions);
+    }
+  };
+  const works = async (dir) => {
+    const [input, output] = [join(dir, "in.fa"), join(dir, "out.fa")];
+    fs.writeFileSync(input, MIGRATES);
+    assert.equal((await engine().migrateFile(input, output)).status, "migrated");
+    fs.linkSync(input, join(dir, "hard.fa"));
+    await assert.rejects(engine().migrateFile(input, join(dir, "hard.fa")), (x) => x.reason === "same-file");
+    // Still another file, by its index.
+    const e = engine();
+    const settle = interfere(e, "replace-input-after-check", { input, output });
+    await assert.rejects(e.migrateFile(input, output), (x) => x.reason === "same-file");
+    settle();
+  };
+  await as("1.50.0", 0n, works);
+  await as("1.50.0", 0x7_0000n, works);
+  await as("1.51.0", 0n, works);
+  // Elsewhere the device counts.
+  await as("1.51.0", 0x7_0000n, async (dir) => {
+    fs.writeFileSync(join(dir, "in.fa"), MIGRATES);
+    await assert.rejects(engine().migrateFile(join(dir, "in.fa"), join(dir, "out.fa")), (x) => x.reason === "same-file");
   });
 });
 

@@ -50,6 +50,13 @@ are released together from `core-vX.Y.Z` tags; see
   - after a write to an `FhAtomicOutput` that failed, a commit is code 5; it put
     the incomplete file in place;
   - messages number ledgers from 1, as the engine's do.
+- **Node on Windows: `migrateFile` works with libuv 1.49 and 1.50** (Node 22.12 to
+  22.16, 23.1 and later, 24.0 and 24.1; specs/021 PR-21). There `stat` of a path
+  reads the device number from the wrong field, so an input differed from itself
+  once opened: `same-file` for every call on a Windows that has the new `stat`
+  (11 24H2, Server 2025). The file index decides there.
+- The hosts' shared file-safety cases run on Windows in CI, under Node and Java
+  (specs/021 PR-21).
 - **Python: the outputs `strip` and `combine` write from bytes, buffers and file
   objects follow the engine's file rules** (specs/021 PR-20), checked with the
   engine's shared cases; outputs from paths are the engine's own (PR-16):

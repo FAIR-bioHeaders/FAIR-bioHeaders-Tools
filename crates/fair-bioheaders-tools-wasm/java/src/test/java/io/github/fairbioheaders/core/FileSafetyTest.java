@@ -184,7 +184,15 @@ class FileSafetyTest {
         Files.write(fresh, Files.readAllBytes(input));
         // Windows tells files apart by their times here (no file key).
         Files.setLastModifiedTime(fresh, java.nio.file.attribute.FileTime.fromMillis(1_000_000_000_000L));
-        Files.move(fresh, input, StandardCopyOption.REPLACE_EXISTING);
+        if (!WINDOWS) {
+            Files.move(fresh, input, StandardCopyOption.REPLACE_EXISTING);
+            return;
+        }
+        // Windows renames nothing over an open file, but lets it be moved away.
+        Path old = input.resolveSibling("replaced");
+        Files.move(input, old);
+        Files.move(fresh, input);
+        Files.delete(old);
     }
 
     private Outcome perform(Path dir, JsonNode c, Map<Path, Entry> before) throws Exception {
