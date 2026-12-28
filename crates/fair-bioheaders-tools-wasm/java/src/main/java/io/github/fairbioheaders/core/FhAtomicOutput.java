@@ -14,6 +14,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.DosFileAttributeView;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.SecureRandom;
@@ -25,14 +26,15 @@ import java.util.Set;
  * the engine's {@code AtomicOutput}). {@link #create} follows a symbolic target (the link is kept
  * and its target replaced), refuses one that exists and is not a regular file ({@link
  * FhException} code 3, reason {@code "bad-options"}) and creates {@code .NAME.fhmigrate-XXXXXX}
- * in the target's directory with exclusive create and the target's permissions; when it cannot
- * (a read-only directory) it is code 6 and nothing is touched. {@link #commit} syncs the file,
+ * in the target's directory (NAME cut to 64 characters and 128 bytes) with exclusive create and
+ * the target's permissions; when it cannot (a read-only directory) it is code 6 and nothing is touched. {@link #commit} syncs the file,
  * renames it over the target and syncs the directory; a failure deletes the temporary file and
- * leaves the target as it was. {@link #close} without a commit deletes the temporary file
- * (commits are explicit); a write or commit after a commit or close is code 5.
+ * leaves the target as it was. A write that fails deletes the temporary file too: what was
+ * written is incomplete. {@link #close} without a commit deletes the temporary file
+ * (commits are explicit); a write or commit after a failed write, a commit or a close is code 5.
  */
 public final class FhAtomicOutput extends OutputStream {
-    private static final String LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    private static final String LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789";
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final Path target;
@@ -52,11 +54,13 @@ public final class FhAtomicOutput extends OutputStream {
      * A temporary file beside {@code target}.
      *
      * @throws FhException code 3 (reason {@code "bad-options"}) when the target exists and is not a
-     *     regular file, code 6 when the temporary file cannot be created
+     *     regular file, names an open descriptor or has a name this JVM cannot decode exactly, code
+     *     6 when the temporary file cannot be created
      */
     public static FhAtomicOutput create(Path target) throws IOException {
         Objects.requireNonNull(target, "target");
-        Path at = FhMigratePaths.finalTarget(target);
+        Path at = FhMigratePaths.finalTarget(target).toAbsolutePath();
+        FhMigratePaths.writable("the output " + target, target, at);
         Set<PosixFilePermission> mode = null;
         if (Files.exists(at)) {
             if (!Files.isRegularFile(at)) {
@@ -68,8 +72,8 @@ public final class FhAtomicOutput extends OutputStream {
             }
         }
         Path dir = at.getParent();
-        String name = at.getFileName().toString();
-        for (int attempt = 0; ; attempt++) {
+        String name = cut(FhMigratePaths.name(at));
+        for (int attempt = 1; ; attempt++) {
             StringBuilder suffix = new StringBuilder();
             for (int i = 0; i < 6; i++) {
                 suffix.append(LETTERS.charAt(RANDOM.nextInt(LETTERS.length())));
@@ -79,7 +83,7 @@ public final class FhAtomicOutput extends OutputStream {
             try {
                 channel = FileChannel.open(temporary, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
             } catch (FileAlreadyExistsException e) {
-                if (attempt < 100) {
+                if (attempt < 16) {
                     continue;
                 }
                 throw new FhException(6, "cannot create a temporary file beside " + target + "; nothing was written", e);
@@ -98,6 +102,21 @@ public final class FhAtomicOutput extends OutputStream {
             }
             return new FhAtomicOutput(target, at, temporary, channel);
         }
+    }
+
+    /** At most 64 characters and 128 bytes of {@code name}, never half a character (FS-5). */
+    static String cut(String name) {
+        int end = 0;
+        int bytes = 0;
+        for (int count = 0; count < 64 && end < name.length(); count++) {
+            int c = name.codePointAt(end);
+            bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+            if (bytes > 128) {
+                break;
+            }
+            end += Character.charCount(c);
+        }
+        return name.substring(0, end);
     }
 
     /** The target as given. */
@@ -127,6 +146,8 @@ public final class FhAtomicOutput extends OutputStream {
                 channel.write(buffer);
             }
         } catch (IOException e) {
+            state = "incomplete";
+            discard();
             throw new FhException(6, "cannot write the temporary file beside " + target + ": " + e, e);
         }
     }
@@ -141,23 +162,18 @@ public final class FhAtomicOutput extends OutputStream {
             channel.force(true);
             channel.close();
             channel = null;
+            // A read-only target on Windows is kept, whether or not the system's rename would
+            // replace it (FS-8).
+            DosFileAttributeView dos = Files.getFileAttributeView(at, PosixFileAttributeView.class) == null
+                    ? Files.getFileAttributeView(at, DosFileAttributeView.class) : null;
+            if (dos != null && Files.exists(at) && dos.readAttributes().isReadOnly()) {
+                throw new IOException("the target is read-only");
+            }
             Files.move(temporary, at, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (Throwable e) {
             // Any failure (an I/O error, a runtime or JVM error): the temporary file goes, the
             // target stays.
-            if (channel != null) {
-                try {
-                    channel.close();
-                } catch (IOException ignored) {
-                    // Deleted next.
-                }
-                channel = null;
-            }
-            try {
-                Files.deleteIfExists(temporary);
-            } catch (IOException ignored) {
-                // Reported below.
-            }
+            discard();
             if (e instanceof IOException) {
                 throw new FhException(6, "cannot put the output in place at " + target + " (" + e
                         + "); it is unchanged", e);
@@ -173,10 +189,28 @@ public final class FhAtomicOutput extends OutputStream {
         }
     }
 
+    /** Close and delete the temporary file after a failure, which is what the caller reports. */
+    private void discard() {
+        if (channel != null) {
+            try {
+                channel.close();
+            } catch (IOException ignored) {
+                // Deleted next.
+            }
+            channel = null;
+        }
+        try {
+            Files.deleteIfExists(temporary);
+        } catch (IOException ignored) {
+            // The failure before it is the one reported.
+        }
+    }
+
     private String stateMessage() {
         return switch (state) {
             case "committed" -> "the atomic output is already committed";
             case "failed" -> "the atomic output's commit failed: its temporary file is deleted and the target unchanged";
+            case "incomplete" -> "an earlier write to the output failed: it is incomplete and replaces nothing";
             default -> "the atomic output is closed";
         };
     }

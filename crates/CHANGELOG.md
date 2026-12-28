@@ -29,6 +29,27 @@ are released together from `core-vX.Y.Z` tags; see
     (F16);
   - the output's directory is synced after the rename, where the system allows
     it, and strip syncs an output it had to write in place, as combine does.
+- **Java: `migrateFile`, `FhMigratePaths` and `FhAtomicOutput` follow the
+  engine's file rules** (specs/021 PR-19), checked with the engine's shared
+  cases:
+  - an input replaced between the check and its opening is `same-file` (it was
+    `bad-options`, F12); replaced later, the result is `refused` with
+    `MIGRATE.input-changed` (it went unnoticed);
+  - on Windows the output is compared with the input again at the commit (F5),
+    and the directories of new paths by the system, not by name (FS-10);
+  - `/dev/stdout` and other descriptor paths, and a name the JVM cannot decode
+    exactly, are `bad-options` as an output, report or ledger;
+  - an output that is a link to a name with a separator at its end (`new.fa/`)
+    is code 6 for `FhAtomicOutput` too (it was `bad-options`);
+  - a path through a file (`in.fa/x`) is a new path for `check`, as for the
+    engine; writing there is still code 6;
+  - paths in a directory that does not exist are compared as written (F6);
+  - the temporary file's name is lower case and holds at most 64 characters and
+    128 bytes of the output's, in at most 16 attempts (F7);
+  - an output behind 40 symbolic links in a row works;
+  - after a write to an `FhAtomicOutput` that failed, a commit is code 5; it put
+    the incomplete file in place;
+  - messages number ledgers from 1, as the engine's do.
 - **JS: `migrateFile`, `checkPaths` and `AtomicOutput` follow the engine's file
   rules** (specs/021 PR-18), checked with the engine's shared cases:
   - an output that ends in a separator, or is a link to such a name, is

@@ -741,6 +741,7 @@ notice (`vendor/README.md`).
      the native receipt.
    - `test/file-safety.test.mjs`: the Node host against the engine's shared
      file-safety cases (specs/021 contracts/host-file-safety.md);
+     `FileSafetyTest.java` is the JVM's;
    - `test/migrate-atomic.test.mjs`: the host's own same-file checks and
      atomic write (M10.6: a read-only directory, a failure before the
      rename, no stray temporary file); `MigrateAtomicTest.java` is the JVM's.

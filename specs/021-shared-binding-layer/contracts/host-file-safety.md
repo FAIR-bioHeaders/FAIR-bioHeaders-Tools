@@ -38,7 +38,8 @@ dangling one (it names the file a write creates), up to 40 links in a row; a 41s
 directory by the kernel. The link itself is kept: the file it names is replaced.
 
 A written role's path that ends in a separator names a directory. When no directory is there, the call
-fails and nothing is written: a host never drops the separator and writes the file before it.
+fails and nothing is written: a host never drops the separator and writes the file before it. (A Java
+`Path` has none: `Path.of("in.fa/")` is `in.fa`, and is checked as that.)
 
 ## FS-2 Same-file check
 
@@ -203,7 +204,7 @@ every applicable case with it; each asserts that it ran its whole half.
   alphabet, attempts and NAME length (lines 2149-2159: mixed case, 100 attempts, and the whole
   target name, so the F13 length limit applies here too); FS-7 class for a replaced input
   (today `bad-options`, lines 1367-1369); FS-9.
-- Java (files under
+- Java, done in PR-19 (the lines are those before it; files under
   `crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/`): FS-2
   rule 3 (`FhMigratePaths.java:123, 130`); FS-5 alphabet, attempts and NAME length
   (`FhAtomicOutput.java:71-82`, the same three gaps as JS); FS-7 class

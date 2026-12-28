@@ -114,7 +114,10 @@ impl Scratch {
         // path a name loses its `..` and its separator at the end.
         #[cfg(windows)]
         let base = match base.to_str().unwrap().strip_prefix(r"\\?\") {
-            Some(plain) => PathBuf::from(plain),
+            Some(plain) => match plain.strip_prefix(r"UNC\") {
+                Some(share) => PathBuf::from(format!(r"\\{share}")),
+                None => PathBuf::from(plain),
+            },
             None => base,
         };
         let dir = base.join(format!("fh-safety-{}-{n}-{name}", std::process::id()));
