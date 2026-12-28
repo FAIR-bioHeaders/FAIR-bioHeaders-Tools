@@ -195,7 +195,8 @@ every applicable case with it; each asserts that it ran its whole half.
 
 ## Host changes this contract requires
 
-- JS (`crates/fair-bioheaders-tools-wasm/js/index.js`): FS-2 rule 3 (lines 2000, 2007); FS-5
+- JS (`crates/fair-bioheaders-tools-wasm/js/index.js`), done in PR-18 (the lines are those before
+  it): FS-2 rule 3 (lines 2000, 2007); FS-5
   alphabet, attempts and NAME length (lines 2149-2159: mixed case, 100 attempts, and the whole
   target name, so the F13 length limit applies here too); FS-7 class for a replaced input
   (today `bad-options`, lines 1367-1369); FS-9.
