@@ -242,8 +242,8 @@ lines in its description.
 ## Phase 22: Polish — PR-22 phase close
 
 - [ ] T085 Verify every success criterion SC-001 to SC-014 and attach the receipts (oracle report, quickstart step 4 digests, timing of SC-008, Windows runs) to the PR
-- [ ] T086 [P] Cross-link `specs/021-shared-binding-layer/contracts/host-file-safety.md` from `specs/020-spec-v1-support/contracts/migrate.md` M13.1 and `specs/017-wasm-core/contracts/wasm-interface.md`
-- [ ] T087 [P] Consolidate the CHANGELOG entries (F1, F3, F11, F13, F14, D5) in `crates/CHANGELOG.md` and set `spec.md` status to "Implemented"
+- [X] T086 [P] Cross-link `specs/021-shared-binding-layer/contracts/host-file-safety.md` from `specs/020-spec-v1-support/contracts/migrate.md` M13.1 and `specs/017-wasm-core/contracts/wasm-interface.md`
+- [X] T087 [P] Consolidate the CHANGELOG entries (F1, F3, F11, F13, F14, D5) in `crates/CHANGELOG.md` and set `spec.md` status to "Implemented"
 
 ---
 

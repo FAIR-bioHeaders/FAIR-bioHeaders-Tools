@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-23
 
-**Status**: Draft (specified, clarified and planned; nothing here is implemented)
+**Status**: Implemented (PR-01 to PR-22 of plan.md)
 
 **Input**: Maintainer scope for a new FAIR-bioHeaders-Tools phase, "shared binding layer + host
 file-safety spec", which lands after specs/020 P12 (Wasm interface 0.12, `migrate`) and before
