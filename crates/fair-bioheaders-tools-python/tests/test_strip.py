@@ -129,7 +129,7 @@ def test_rejections_leave_no_output_file(engine, tmp_path):
         engine.strip(source, container="fasta", output=dst)
         assert dst.read_bytes() == b"keep"
         dst.unlink()
-    assert not [p for p in tmp_path.iterdir() if p.name.endswith(".fhstrip.tmp")]
+    assert not [p for p in tmp_path.iterdir() if ".fhstrip" in p.name]
     # A writable file object is streamed into: bytes written before the
     # rejection stay there and are counted.
     sink = io.BytesIO()

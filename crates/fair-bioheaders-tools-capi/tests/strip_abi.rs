@@ -267,7 +267,7 @@ fn gzip_input_gives_plain_payload() {
 fn assert_no_temporaries(dir: &Path) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-        assert!(!name.ends_with(".fhstrip.tmp"), "stray temporary {name}");
+        assert!(!name.contains(".fhstrip"), "stray temporary {name}");
     }
 }
 

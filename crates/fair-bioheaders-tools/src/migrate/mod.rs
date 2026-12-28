@@ -96,13 +96,12 @@ mod file;
 mod ledger;
 mod limits;
 mod needs;
-mod paths;
 mod pointer;
 mod style;
 
+pub use crate::fsafe::{AtomicOutput, MigratePaths, check_paths};
 pub use file::{MigratePhase, MigrateStream, PathMigration};
 pub use ledger::{Ledger, LedgerEntry, LedgerSource};
-pub use paths::{AtomicOutput, MigratePaths, check_paths};
 pub use pointer::{Edit, PatchOperation, Pointer};
 
 use crate::diagnostics::Code;

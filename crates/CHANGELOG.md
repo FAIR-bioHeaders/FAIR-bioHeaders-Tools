@@ -18,6 +18,17 @@ are released together from `core-vX.Y.Z` tags; see
     and failed later as an I/O error; a redirected file was replaced (F15);
   - after a write to an `AtomicOutput` that failed (a full disk), a commit is a
     state error. It renamed the incomplete file over the target (F17).
+- **Strip and combine write their output as `migrate` does** (specs/021 PR-16),
+  through one writer in the engine:
+  - an output that replaces a file no longer inherits its set-user-ID,
+    set-group-ID or sticky bit (F1);
+  - the temporary file is `.NAME.fhstrip-XXXXXX` (it was
+    `.NAME.PID.N.fhstrip.tmp`), and after 16 names that are taken the call is
+    an I/O error (F7);
+  - an output behind 40 symbolic links in a row works; the 41st is refused
+    (F16);
+  - the output's directory is synced after the rename, where the system allows
+    it, and strip syncs an output it had to write in place, as combine does.
 - **Python: an engine error's message names its kind**, as the C ABI's and the
   Wasm module's do (specs/021 PR-13): `invalid argument: limit header_bytes
   must be positive` was `limit header_bytes must be positive`. So do

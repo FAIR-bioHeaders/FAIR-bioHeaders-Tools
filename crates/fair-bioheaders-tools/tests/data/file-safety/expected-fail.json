@@ -1,14 +1,4 @@
 {
   "version": 1,
-  "entries": [
-    {"case": "forty-links-are-followed", "writer": "strip_path", "finding": "F16", "on": "linux"},
-    {"case": "forty-links-are-followed", "writer": "combine_path", "finding": "F16", "on": "linux"},
-    {"case": "set-group-id-is-not-copied", "writer": "strip_path", "finding": "F1"},
-    {"case": "set-group-id-is-not-copied", "writer": "combine_path", "finding": "F1"},
-    {"case": "set-user-id-is-not-copied", "writer": "strip_path", "finding": "F1", "on": "root"},
-    {"case": "set-user-id-is-not-copied", "writer": "combine_path", "finding": "F1", "on": "root"},
-    {"case": "sticky-is-not-copied", "writer": "strip_path", "finding": "F1"},
-    {"case": "sticky-is-not-copied", "writer": "combine_path", "finding": "F1"},
-    {"case": "temporary-name", "writer": "strip_path", "finding": "F7"}
-  ]
+  "entries": []
 }
