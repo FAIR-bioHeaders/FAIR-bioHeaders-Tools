@@ -354,7 +354,7 @@ fn perform(
 
 /// FS-1: a written path that ends in a separator names a directory. With
 /// none there it is an I/O error, and the file before the separator is
-/// neither replaced nor created (Windows' own rename drops the separator).
+/// neither replaced nor created.
 #[test]
 fn an_output_that_ends_in_a_separator_replaces_nothing() {
     let scratch = Scratch::new("separator");

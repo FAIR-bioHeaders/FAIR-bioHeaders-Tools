@@ -51,11 +51,10 @@ are released together from `core-vX.Y.Z` tags; see
   - on Windows a read-only output is kept (`FhError` 6), and its attribute is
     not copied to a new file;
   - messages number ledgers from 1, as the engine's do.
-- **Windows: an output that ends in a separator is an I/O error** (specs/021
-  PR-18), as on Unix, for `migrate`, strip and combine. `new.fa/` wrote
-  `new.fa`: the system's rename drops the separator there. On every system it
-  is now refused before anything is written, and `check_paths` refuses such an
-  output, report or ledger too.
+- **An output that ends in a separator is refused before anything is written**
+  (specs/021 PR-18), by `migrate`, strip and combine. It is an I/O error,
+  as on Unix before, where the system's rename at the end refused it.
+  `check_paths` now refuses such an output, report or ledger too.
 - **Windows: a hard link to the input is the same file** (specs/021 PR-17), in
   the path checks of `migrate`, strip and combine: files are compared by volume
   serial number and file index, no longer by path (F4). `migrate` also checks

@@ -176,9 +176,9 @@ fn names_directory(path: &Path) -> bool {
 }
 
 /// Refuse a written path, its links followed, that [`names_directory`] while
-/// no directory is there (FS-1). The system's rename refuses it only on
-/// Unix: Windows writes `new.fa` for `new.fa/`. The error is the one Unix
-/// gives, on Windows its counterpart (`ERROR_DIRECTORY`).
+/// no directory is there (FS-1), before anything is written and whatever
+/// the system's rename would do with it. The error is the one Unix gives, on
+/// Windows its counterpart (`ERROR_DIRECTORY`).
 fn refuse_directory_name(resolved: &Path) -> std::io::Result<()> {
     if names_directory(resolved) {
         let not_a_directory = if cfg!(windows) { 267 } else { 20 };
