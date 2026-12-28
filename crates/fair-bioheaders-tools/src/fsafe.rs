@@ -96,6 +96,8 @@ impl std::fmt::Display for Role {
 
 /// A file's identity (FS-0): device and inode on Unix, the volume's serial
 /// number and the file's index on Windows, the canonical path elsewhere.
+/// A Windows volume that gives distinct files one index (some network and
+/// cloud drives) makes them one file here: a refusal, never an overwrite.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Identity {
     #[cfg(unix)]
@@ -103,8 +105,8 @@ pub(crate) enum Identity {
     /// An open handle: Windows keeps the index only while one is.
     #[cfg(windows)]
     Handle(std::sync::Arc<same_file::Handle>),
-    /// On Windows, a file that cannot be opened to ask, and what is neither
-    /// a file nor a directory (opening a pipe would connect to it).
+    /// On Windows, only a file that cannot be opened to ask. It equals no
+    /// `Handle`.
     #[cfg(not(unix))]
     Canonical(PathBuf),
 }
@@ -153,10 +155,6 @@ pub(crate) fn path_identity(path: &Path) -> Option<Identity> {
     }
     #[cfg(windows)]
     {
-        let m = std::fs::metadata(path).ok()?;
-        if !m.is_file() && !m.is_dir() {
-            return None;
-        }
         let handle = same_file::Handle::from_path(path).ok()?;
         Some(Identity::Handle(handle.into()))
     }
@@ -435,9 +433,9 @@ pub fn check_paths(paths: &MigratePaths) -> Result<(), MigrateError> {
     crate::engine::guard(|| check_paths_unguarded(paths).map(|_| ()))
 }
 
-/// [`check_paths`], returning the input's identity as it saw it (Unix
-/// only: elsewhere an opened file has no comparable identity), for the
-/// file layer to compare with the file it opens.
+/// [`check_paths`], returning the input's identity as it saw it (`None`
+/// where an opened file has no comparable identity), for the file layer to
+/// compare with the file it opens.
 pub(crate) fn check_paths_identity(paths: &MigratePaths) -> Result<Option<Identity>, MigrateError> {
     crate::engine::guard(|| check_paths_unguarded(paths))
 }
@@ -1017,7 +1015,7 @@ mod tests {
         assert_eq!(path_identity(&other), None);
         // The directory too: two spellings of it are one.
         assert_eq!(path_identity(&dir), path_identity(&dir.join(".")));
-        drop(file);
+        drop((file, opened));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1033,8 +1031,11 @@ mod tests {
         {
             use crate::migrate::tests_symlink as symlink;
             std::fs::hard_link(&input, dir.join("hard.fa")).unwrap();
-            symlink(&input, &dir.join("soft.fa"));
+            let links = symlink(&input, &dir.join("soft.fa"));
             for other in ["hard.fa", "soft.fa"] {
+                if other == "soft.fa" && !links {
+                    continue;
+                }
                 let mut paths = MigratePaths::new(&input);
                 paths.output = Some(dir.join(other));
                 assert_eq!(
@@ -1044,11 +1045,12 @@ mod tests {
                 );
             }
             // A dangling link to the (new) output.
-            symlink(&dir.join("new.fa"), &dir.join("dangling.json"));
-            let mut paths = MigratePaths::new(&input);
-            paths.output = Some(dir.join("new.fa"));
-            paths.report = Some(dir.join("dangling.json"));
-            assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+            if symlink(&dir.join("new.fa"), &dir.join("dangling.json")) {
+                let mut paths = MigratePaths::new(&input);
+                paths.output = Some(dir.join("new.fa"));
+                paths.report = Some(dir.join("dangling.json"));
+                assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+            }
         }
         let mut paths = MigratePaths::new(&input);
         paths.report = Some(input.clone());
@@ -1075,17 +1077,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
+    /// On Windows through a junction, which needs no privilege.
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_link_to_the_directory_is_the_same_directory() {
         let dir = scratch("dirlink");
         let input = dir.join("in.fa");
         std::fs::write(&input, b"x").unwrap();
         std::fs::create_dir(dir.join("d")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("d"), dir.join("dl")).unwrap();
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J", "dl", "d"])
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
         let mut paths = MigratePaths::new(&input);
         paths.output = Some(dir.join("dl").join("new.fa"));
         paths.report = Some(dir.join("d").join("new.fa"));
+        assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        // The same for a file that exists.
+        std::fs::write(dir.join("d").join("new.fa"), b"x").unwrap();
         assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -110,7 +110,7 @@ state error (code 5).
 
 After opening the input, the identity of the open handle is compared with the identity FS-2 saw.
 A difference is `same-file` ("changed identity between the path check and its opening"; the
-engine's class, `crates/fair-bioheaders-tools/src/migrate/file.rs:1678-1687`). After pass 1, if
+engine's class, `Engine::migrate_path` in `crates/fair-bioheaders-tools/src/migrate/file.rs`). After pass 1, if
 the input path now names another file, the migration's status is the input-changed status, not an error (M12). Before the
 commit the output must not now be the opened input (`same-file`). Cases pin the three moments
 with the hooks `replace-input-after-check` (`same-file`), `replace-input-between-passes`
@@ -140,6 +140,11 @@ only; Java via `Files.isSameFile`; Node via `bigint` `stat` `dev`/`ino`). Paths 
 characters, UNC paths and paths on other volumes follow FS-2 unchanged. The rename is
 `MoveFileEx` with replace; another process holding the target open without delete sharing makes it
 an I/O error and keeps the target.
+
+An index is valid only while the file is open, so between `migrate_path` and its commit the engine
+keeps the input open on Windows; nothing can be renamed over it until then. A file that cannot be
+opened is compared by canonical path. A volume that gives distinct files one index (some network
+and cloud drives) makes them `same-file`: a refusal, never an overwrite.
 
 ## FS-11 What stays racy
 
@@ -185,8 +190,8 @@ every applicable case with it; each asserts that it ran its whole half.
   (line 1258, "NAME the target's file name") gains the cut.
 - FS-5 attempts: `temporary_beside` retries without bound (`strip.rs:1355-1365`); the JS and Java
   hosts retry 100 times; all move to 16.
-- FS-10 Windows identity: `crates/fair-bioheaders-tools/src/migrate/paths.rs:94-133` and
-  `strip.rs:1318-1330` (F4, F10).
+- FS-10 Windows identity: done in PR-17 (`Identity` and `same_file` in
+  `crates/fair-bioheaders-tools/src/fsafe.rs`; F4, F10).
 
 ## Host changes this contract requires
 

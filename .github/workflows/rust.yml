@@ -74,6 +74,7 @@ jobs:
         examples/**
         bioheaders/**
         docs/TERMS.md
+        specs/021-shared-binding-layer/contracts/file-safety-cases.schema.json
         .gitattributes
         .github/workflows/changed-paths.yml
         .github/workflows/rust.yml

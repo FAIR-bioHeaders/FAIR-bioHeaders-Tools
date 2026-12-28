@@ -2194,6 +2194,10 @@ fn an_output_that_becomes_the_input_is_same_file() {
     let original = fasta_of(&fhr21());
     std::fs::write(&input, &original).unwrap();
     let out = dir.join("out.fa");
+    if !super::file::tests_hook::symlink(&input, &out) {
+        return;
+    }
+    std::fs::remove_file(&out).unwrap();
     let mut paths = MigratePaths::new(&input);
     paths.output = Some(out.clone());
     // Swapped in between the passes: refused before anything is written.
@@ -2213,7 +2217,7 @@ fn an_output_that_becomes_the_input_is_same_file() {
     let pending = engine
         .migrate_path(Container::Fasta, &paths, &MigrateOptions::default())
         .unwrap();
-    super::file::tests_hook::symlink(&input, &out);
+    assert!(super::file::tests_hook::symlink(&input, &out));
     let e = pending.commit().unwrap_err();
     assert_eq!(e.usage_code(), Some(UsageCode::SameFile), "{e}");
     assert_eq!(std::fs::read(&input).unwrap(), original);

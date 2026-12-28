@@ -32,7 +32,9 @@ are released together from `core-vX.Y.Z` tags; see
 - **Windows: a hard link to the input is the same file** (specs/021 PR-17), in
   the path checks of `migrate`, strip and combine: files are compared by volume
   serial number and file index, no longer by path (F4). `migrate` also checks
-  there that the input it opened is the file it checked (F10). Windows builds
+  there that the input it opened is the file it checked, and strip and combine
+  no longer take two distinct files for one (F10). The input stays open until
+  the `PathMigration` is committed or dropped. Windows builds
   gain `same-file`, `winapi-util` and `windows-sys`; other builds do not.
 - **Python: an engine error's message names its kind**, as the C ABI's and the
   Wasm module's do (specs/021 PR-13): `invalid argument: limit header_bytes
