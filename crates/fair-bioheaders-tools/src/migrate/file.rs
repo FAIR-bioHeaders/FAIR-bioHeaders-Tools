@@ -1798,13 +1798,7 @@ impl Engine {
             }
             let mut output = super::AtomicOutput::create(target)?;
             let mut piece = Vec::new();
-            std::io::Seek::rewind(&mut file).map_err(|e| {
-                MigrateError::bad_options(format!(
-                    "input {} is not seekable ({e}): migrate reads it twice; copy it to another \
-                     file system first, or use migrate_stream",
-                    input.display()
-                ))
-            })?;
+            std::io::Seek::rewind(&mut file).map_err(unreadable)?;
             read_all(&mut file, input, |chunk| {
                 let mut rest = chunk;
                 while !rest.is_empty() {

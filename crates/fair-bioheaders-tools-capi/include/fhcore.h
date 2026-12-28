@@ -2214,8 +2214,8 @@ fh_rc fh_atomic_output_create(const fh_engine *e,
 /*
  Append `n` bytes to the temporary file. FH_E_STATE (plain text) after a
  commit, or after a failed one. A write that fails (FH_E_IO) may have
- written a part: a later write or commit is FH_E_STATE, and the target is
- left as it was.
+ written a part: a later write or commit is FH_E_STATE with an M9.2 error
+ document, and the target is left as it was.
  */
 fh_rc fh_atomic_output_write(fh_atomic_output *a, const uint8_t *data, size_t n, fh_error **err);
 

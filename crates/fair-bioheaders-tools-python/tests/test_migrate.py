@@ -893,9 +893,10 @@ def test_engine_work_runs_detached(engine, parent):
     assert results == [expected] * 4
 
 
-@pytest.mark.skipif(os.name != "posix", reason="needs a file size limit")
 def test_an_incomplete_atomic_output_replaces_nothing(tmp_path):
     """A write that fails part-way (as on a full disk) cannot be committed."""
+    if sys.platform == "win32":
+        return  # No file size limit there to make a write fail.
     target = tmp_path / "out.txt"
     target.write_text("old")
     child = """
@@ -913,7 +914,7 @@ for call in (lambda: output.write(b"c"), output.commit):
     try:
         call()
     except fht.StateError as e:
-        print("StateError", str(e).split(":")[0])
+        print("StateError", e.document["error"]["kind"], str(e).split(":")[0])
     except RuntimeError as e:
         print("RuntimeError")
 """
@@ -922,8 +923,8 @@ for call in (lambda: output.write(b"c"), output.commit):
     )
     assert ran.stdout.splitlines() == [
         "OSError io",
-        "StateError invalid state",
-        "StateError invalid state",
+        "StateError internal invalid state",
+        "StateError internal invalid state",
     ], ran.stderr
     assert target.read_text() == "old"
     assert os.listdir(tmp_path) == ["out.txt"]
