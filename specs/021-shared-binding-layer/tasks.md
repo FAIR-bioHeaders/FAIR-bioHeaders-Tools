@@ -210,7 +210,7 @@ lines in its description.
 - [X] T071 [US3] Compare missing-parent paths as written, never `path.resolve` (`crates/fair-bioheaders-tools-wasm/js/index.js:2000, 2007`; F6); temporary suffix from `[a-z0-9]`, 16 attempts, NAME cut to 64 characters and 128 bytes (`index.js:2149-2159`; F7, FS-5)
 - [X] T072 [US3] Report an input replaced between check and open as `same-file` (`crates/fair-bioheaders-tools-wasm/js/index.js:1367-1369`; F12, FS-7)
 - [X] T073 [US3] Accept `string | Buffer | URL` paths in `checkPaths`, `AtomicOutput.create` and `migrateFile`; fold only valid UTF-8 names; update `crates/fair-bioheaders-tools-wasm/js/index.d.ts` (Q5, FR-028)
-- [ ] T074 [US6] Bug-hunt review of `js/index.js` file paths against the contract
+- [X] T074 [US6] Bug-hunt review of `js/index.js` file paths against the contract
 
 ---
 

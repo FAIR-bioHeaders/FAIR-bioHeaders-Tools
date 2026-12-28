@@ -350,6 +350,32 @@ fn perform(
     }
 }
 
+/// An output that ends in a separator names a directory: the rename onto it
+/// fails, and the file before the separator stays (the Node host replaced it).
+#[test]
+fn an_output_that_ends_in_a_separator_replaces_nothing() {
+    let scratch = Scratch::new("separator");
+    let input = scratch.0.join("in.fa");
+    std::fs::write(&input, MIGRATES).unwrap();
+    let before = tree(&scratch.0);
+    for name in ["in.fa/", "new.fa/"] {
+        let output = scratch.0.join(name);
+        let mut paths = MigratePaths::new(&input);
+        paths.output = Some(output.clone());
+        let engine = Engine::new().unwrap();
+        let migrated = engine
+            .migrate_path(Container::Fasta, &paths, &MigrateOptions::default())
+            .and_then(|pending| pending.commit());
+        assert!(migrated.is_err(), "{name}");
+        let stripped = engine.strip_path(Container::Fasta, &input, &output);
+        assert!(stripped.is_err(), "{name}");
+        let record = engine.read_metadata(Container::Fasta, MIGRATES).unwrap();
+        let combined = engine.combine_path(&record, &input, Container::Fasta, &output, &[]);
+        assert!(combined.is_err(), "{name}");
+        assert!(tree(&scratch.0) == before, "{name}");
+    }
+}
+
 /// The target name of a temporary file's name in the form of FS-5
 /// (`.NAME.fhmigrate-XXXXXX` or `.NAME.fhstrip-XXXXXX`), or `None`.
 fn temporary_of(name: &str) -> Option<&str> {

@@ -1334,6 +1334,8 @@ export class Engine {
   async migrateFile(input, output, opts) {
     const settings = ownOptions(options(opts, "migrateFile"));
     const { report, ledgers = [], patch, chunkSize = 2 ** 20, ...rest } = settings;
+    const paths = takenPaths({ input, output: output ?? undefined, report, ledgers, patch });
+    ({ input, output } = paths);
     if (!Number.isSafeInteger(chunkSize) || chunkSize <= 0) throw new FhError(3, "migrateFile: chunkSize must be a positive integer");
     // The options are checked before any file is touched.
     migrateOptions(rest, "migrateFile");
@@ -1348,7 +1350,7 @@ export class Engine {
     }
     const node = await nodeFs();
     const { fs } = node;
-    const seen = await checkedPaths(node, { input, output: output ?? undefined, report, ledgers, patch });
+    const seen = await checkedPaths(node, paths, "migrateFile");
     const name = shown(input);
     const from = node.sys(ownPath(node, input, "migrateFile: input"));
     // The input is checked to be a regular file before it is opened (a
@@ -1406,7 +1408,7 @@ export class Engine {
           // The output target, as it is now, must not have become the
           // input: by the paths, and by the identity of the file opened
           // (fstat at the open), as the engine compares them.
-          await checkedPaths(node, { input, output });
+          await checkedPaths(node, { input, output }, "migrateFile");
           const target = await pathIdentity(node, ownPath(node, output, "migrateFile: output"), shown(output));
           if (target.exists && sameInode(target, opened)) {
             throw new FhError(3, `the output ${shown(output)} is now the input that was read; migrate never replaces its input`, "same-file");
@@ -2054,9 +2056,26 @@ function ownPath(node, p, what) {
   return node.own(p);
 }
 
+// A path argument as it is at the call: the caller may change a buffer or a
+// URL while the call runs. Taken before anything is awaited.
+function taken(p) {
+  if (p instanceof Uint8Array) return new Uint8Array(p);
+  return p instanceof URL ? new URL(p.href) : p;
+}
+
+function takenPaths({ input, output, report, ledgers, patch }) {
+  return {
+    input: taken(input),
+    output: taken(output),
+    report: taken(report),
+    ledgers: Array.isArray(ledgers) ? ledgers.map(taken) : ledgers,
+    patch: taken(patch),
+  };
+}
+
 // A path argument in a message.
 function shown(p) {
-  if (p instanceof Uint8Array) return new TextDecoder().decode(p);
+  if (p instanceof Uint8Array) return new TextDecoder("utf-8", { ignoreBOM: true }).decode(p);
   return p instanceof URL ? p.href : String(p);
 }
 
@@ -2072,6 +2091,8 @@ const MAX_LINKS = 40;
 async function finalTarget(node, p, name) {
   const { fs, path } = node;
   let at = p;
+  // The same path as written, its directories not resolved.
+  let written = p;
   for (let hops = 0; hops <= MAX_LINKS; hops++) {
     const base = path.basename(at);
     if (base === "" || base === "." || base === "..") {
@@ -2082,7 +2103,7 @@ async function finalTarget(node, p, name) {
     try {
       dir = await node.realpath(path.dirname(at));
     } catch (e) {
-      if (e.code === "ENOENT" || e.code === "ENOTDIR") return at;
+      if (e.code === "ENOENT" || e.code === "ENOTDIR") return written;
       throw new FhError(6, `cannot read the directory of ${name}: ${e.code ?? e.message}`);
     }
     at = path.join(dir, base);
@@ -2096,6 +2117,7 @@ async function finalTarget(node, p, name) {
     }
     // Not `path.join`, which would collapse a `..` of the link's text.
     at = path.isAbsolute(to) ? to : `${dir}${path.sep}${to}`;
+    written = path.isAbsolute(to) ? to : written.slice(0, written.length - base.length) + to;
   }
   throw new FhError(6, `${name}: too many levels of symbolic links`);
 }
@@ -2113,6 +2135,14 @@ async function descriptorEntry(node, p) {
   const dir = await node.realpath(written).catch(() => null);
   if (dir === null) return false;
   return number ? dir === "/dev/fd" || /^\/proc\/(.*\/)?fd$/.test(dir) : dir === "/dev";
+}
+
+// A path that ends in a separator names a directory. As an output it is an
+// I/O error, as the system's rename makes it for the engine: `node:path`
+// would drop the separator, and `in.fa/`, which `stat` does not find, would
+// then replace `in.fa`.
+function notADirectoryName(node, p, name) {
+  if ((node.windows ? /[\\/]$/ : /\/$/).test(p)) throw new FhError(6, `${name} names a directory, and there is none: nothing was written`);
 }
 
 // Whether a written role's path, whose links end at `resolved`, names an
@@ -2250,27 +2280,29 @@ function sameFile(a, b) {
  * process replacing a path between a check and the write that follows.
  */
 export async function checkPaths(paths) {
-  await checkedPaths(await nodeFs(), paths);
+  if (paths === null || typeof paths !== "object") throw new FhError(3, "checkPaths: paths must be an object");
+  const named = takenPaths(paths);
+  await checkedPaths(await nodeFs(), named, "checkPaths");
 }
 
 // `checkPaths`, returning what the input was when it was looked at.
-async function checkedPaths(node, paths) {
-  if (paths === null || typeof paths !== "object") throw new FhError(3, "checkPaths: paths must be an object");
+async function checkedPaths(node, paths, what) {
   const roles = [];
   const add = (role, p) => {
     if (p === undefined || p === null) return;
-    roles.push({ role, name: shown(p), at: ownPath(node, p, `checkPaths: ${role}`) });
+    roles.push({ role, name: shown(p), at: ownPath(node, p, `${what}: ${role}`) });
   };
   add("input", paths.input);
   add("output", paths.output);
   add("report", paths.report);
   const ledgers = paths.ledgers ?? [];
-  if (!Array.isArray(ledgers)) throw new FhError(3, "checkPaths: ledgers must be an array of paths", "bad-options");
+  if (!Array.isArray(ledgers)) throw new FhError(3, `${what}: ledgers must be an array of paths`, "bad-options");
   ledgers.forEach((p, i) => add(`ledger ${i + 1}`, p));
   add("patch", paths.patch);
   for (const r of roles) {
     r.id = await pathIdentity(node, r.at, r.name);
     if (r.role === "input" || r.role === "patch") continue;
+    if (!r.id.exists) notADirectoryName(node, r.at, `the ${r.role} ${r.name}`);
     if (await namesDescriptor(node, r.at, r.id.exists ? await finalTarget(node, r.at, r.name) : r.id.at)) {
       throw new FhError(3, `the ${r.role} ${r.name} is an open descriptor, not a regular file`, "bad-options");
     }
@@ -2313,10 +2345,12 @@ const ATOMIC_STATE = {
 
 export class AtomicOutput {
   static async create(target) {
+    target = taken(target);
     const node = await nodeFs();
     const { fs, path } = node;
     const name = shown(target);
     const given = ownPath(node, target, "AtomicOutput.create: target");
+    if (!(await pathIdentity(node, given, name)).exists) notADirectoryName(node, given, `the output ${name}`);
     const at = await finalTarget(node, given, name);
     if (await namesDescriptor(node, given, at)) {
       throw new FhError(3, `the output ${name} is an open descriptor, not a regular file`, "bad-options");
@@ -2405,7 +2439,8 @@ export class AtomicOutput {
       this.#handle = null;
       // A read-only target on Windows is kept, whether or not the system's
       // rename would replace it (FS-8).
-      if (windows && ((await fs.stat(this.#at).catch(() => null))?.mode & 0o200) === 0) throw new Error("the target is read-only");
+      const target = windows ? await fs.stat(this.#at).catch(() => null) : null;
+      if (target !== null && (target.mode & 0o200) === 0) throw new Error("the target is read-only");
       await fs.rename(sys(this.#temporary), sys(this.#at));
     } catch (e) {
       await this.#discard();

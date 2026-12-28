@@ -37,6 +37,9 @@ dangling one (it names the file a write creates), up to 40 links in a row; a 41s
 ("too many levels of symbolic links"). A relative link target is resolved against the link's
 directory by the kernel. The link itself is kept: the file it names is replaced.
 
+A written role's path that ends in a separator names a directory. When no directory is there, the call
+fails and nothing is written: a host never drops the separator and writes the file before it.
+
 ## FS-2 Same-file check
 
 Every pair of named paths is compared:

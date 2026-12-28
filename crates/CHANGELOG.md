@@ -31,9 +31,12 @@ are released together from `core-vX.Y.Z` tags; see
     it, and strip syncs an output it had to write in place, as combine does.
 - **JS: `migrateFile`, `checkPaths` and `AtomicOutput` follow the engine's file
   rules** (specs/021 PR-18), checked with the engine's shared cases:
-  - paths may be `Buffer`s or `file:` URLs, so a name that is not UTF-8 works;
-    a string with an unpaired surrogate is `bad-options`. The `temporary` of an
-    `AtomicOutput` is a `Buffer` when its name is not UTF-8;
+  - an output that ends in a separator is `FhError` 6. `migrateFile("in.fa",
+    "in.fa/")` replaced its input;
+  - paths may be `Buffer`s or `file:` URLs, taken as they are at the call; a
+    name that is not UTF-8 works as a `Buffer`. A string with an unpaired
+    surrogate is `bad-options`. The `temporary` of an `AtomicOutput` is a
+    `Buffer` when its name is not UTF-8;
   - an input replaced between the check and its opening is `same-file` (it was
     `bad-options`, F12); replaced later, the result is `refused` with
     `MIGRATE.input-changed` (it went unnoticed);
@@ -45,6 +48,8 @@ are released together from `core-vX.Y.Z` tags; see
   - an output behind 40 symbolic links in a row works;
   - after a write to an `AtomicOutput` that failed, a commit is `FhError` 5; it
     put the incomplete file in place;
+  - on Windows a read-only output is kept (`FhError` 6), and its attribute is
+    not copied to a new file;
   - messages number ledgers from 1, as the engine's do.
 - **Windows: a hard link to the input is the same file** (specs/021 PR-17), in
   the path checks of `migrate`, strip and combine: files are compared by volume

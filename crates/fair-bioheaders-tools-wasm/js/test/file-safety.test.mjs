@@ -17,6 +17,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { gzipSync } from "node:zlib";
 import { execFileSync } from "node:child_process";
 import { AtomicOutput, FhCore, FhError, checkPaths } from "../index.js";
 
@@ -272,6 +273,7 @@ async function run(c) {
   });
 }
 
+const ran = new Set();
 const mine = CASES.filter((c) => c.profile !== "replace-or-in-place");
 for (const c of mine) {
   const missing = c.tags.filter((t) => {
@@ -283,12 +285,124 @@ for (const c of mine) {
     const found = await run(c);
     if (c.tags.includes("unicode-version-sensitive")) {
       // Node's own Unicode version decides (F9): recorded, not judged.
-      t.diagnostic(`Unicode ${process.versions.unicode}: ${found.length === 0 ? "as the engine" : found.join("; ")}`);
-      return;
+      // Only the outcome: the files are judged as in every case.
+      const outcome = found.filter((f) => /^(result|roles) /.test(f));
+      t.diagnostic(`Unicode ${process.versions.unicode}: ${outcome.length === 0 ? "as the engine" : outcome.join("; ")}`);
+      found.splice(0, found.length, ...found.filter((f) => !outcome.includes(f)));
     }
+    ran.add(c.id);
     assert.deepEqual(found, []);
   });
 }
+
+test("every case that applies here ran (FS-12)", { skip: !MODULE }, () => {
+  assert.ok(mine.length >= 67, `${mine.length} cases`);
+  // By the platform's own tags; the rest is what this user may do.
+  const platform = { linux: ["unix", "linux", "non-utf8"], darwin: ["unix", "macos"], win32: ["windows"] }[process.platform];
+  const may = ["race", "unicode-version-sensitive", ...(canLink ? ["needs-symlink-privilege"] : []), ...(holdsPermissions ? ["root-skips"] : [])];
+  const expected = mine.filter((c) => c.tags.every((t) => platform.includes(t) || may.includes(t))).map((c) => c.id);
+  assert.deepEqual([...ran].sort(), expected.sort());
+});
+
+test("an output that ends in a separator never replaces the file before it", { skip: !MODULE || windows }, async () => {
+  await scratch(async (dir) => {
+    const input = join(dir, "in.fa");
+    fs.writeFileSync(input, MIGRATES);
+    fs.writeFileSync(join(dir, "out.fa"), "before");
+    fs.symlinkSync("in.fa", join(dir, "link"));
+    fs.mkdirSync(join(dir, "d"));
+    const io = (x) => x instanceof FhError && x.code === 6;
+    for (const p of ["in.fa/", "in.fa//", "link/", "out.fa/", "new.fa/", "in.fa/."].map((p) => `${dir}/${p}`)) {
+      await assert.rejects(engine().migrateFile(input, p), io, p);
+      await assert.rejects(AtomicOutput.create(p), io, p);
+      await assert.rejects(AtomicOutput.create(Buffer.from(p)), io, p);
+      if (!p.endsWith(".")) await assert.rejects(checkPaths({ input, output: `${dir}/x`, report: p }), io, p);
+    }
+    await assert.rejects(engine().migrateFile(input, `${dir}/d/`), (x) => x.reason === "bad-options");
+    assert.deepEqual(fs.readFileSync(input), MIGRATES);
+    assert.equal(fs.readFileSync(join(dir, "out.fa"), "utf8"), "before");
+    assert.deepEqual(fs.readdirSync(dir).sort(), ["d", "in.fa", "link", "out.fa"]);
+  });
+});
+
+test("a path is what it was at the call, whatever the caller does with its buffer", { skip: !MODULE }, async () => {
+  await scratch(async (dir) => {
+    const [input, output] = ["in.fa", "ou.fa"].map((n) => Buffer.from(join(dir, n)));
+    fs.writeFileSync(input, MIGRATES);
+    const url = pathToFileURL(join(dir, "url.fa"));
+    const running = [engine().migrateFile(input, output), AtomicOutput.create(url)];
+    input.write("zz.fa", input.length - 5);
+    output.write("zz.fa", output.length - 5);
+    url.pathname += ".other";
+    assert.equal((await running[0]).status, "migrated");
+    const out = await running[1];
+    await out.commit();
+    assert.deepEqual(fs.readdirSync(dir).sort(), ["in.fa", "ou.fa", "url.fa"]);
+  });
+});
+
+test("an input replaced after the first pass or during the second is input-changed, for every kind of input", { skip: !MODULE }, async () => {
+  const example = (kind) => fs.readFileSync(new URL(`examples/example.fhr.${kind}`, REPO));
+  const kinds = { fasta: MIGRATES, gzip: gzipSync(MIGRATES), yaml: example("yaml"), json: example("json"), gfa: example("gfa") };
+  for (const [kind, bytes] of Object.entries(kinds)) {
+    for (const method of ["endHash", "pieces"]) {
+      for (const chunkSize of [64, 2 ** 20]) {
+        await scratch(async (dir) => {
+          const [input, output] = [join(dir, `in.${kind}`), join(dir, `out.${kind}`)];
+          fs.writeFileSync(input, bytes);
+          assert.equal((await engine().migrateFile(input, null, { check: true })).status, "migrated", kind);
+          const e = engine();
+          const { migrateStream } = e;
+          let done = false;
+          e.migrateStream = (options) => {
+            const stream = migrateStream.call(e, options);
+            const real = stream[method];
+            stream[method] = (...args) => {
+              const r = real.apply(stream, args);
+              if (!done) {
+                fs.writeFileSync(`${input}.new`, bytes);
+                fs.renameSync(`${input}.new`, input);
+              }
+              done = true;
+              return r;
+            };
+            return stream;
+          };
+          const r = await e.migrateFile(input, output, { chunkSize });
+          assert.ok(done);
+          assert.equal(r.status, "refused", `${kind} ${method} ${chunkSize}`);
+          assert.deepEqual(r.diagnostics.map((d) => d.code), ["MIGRATE.input-changed"]);
+          assert.deepEqual(fs.readdirSync(dir), [`in.${kind}`]);
+        });
+      }
+    }
+  }
+});
+
+// The branches for Windows, as far as another system can run them; the
+// cases themselves run there in CI's Windows lane (specs/021 PR-21).
+test("as on Windows: a new output is put in place, a read-only one kept (FS-8)", { skip: windows }, async () => {
+  await scratch(async (dir) => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    try {
+      for (const mode of [undefined, 0o644, 0o444]) {
+        const target = join(dir, `out-${mode}.fa`);
+        if (mode !== undefined) fs.writeFileSync(target, "before", { mode });
+        const out = await AtomicOutput.create(target);
+        await out.write(Buffer.from("after"));
+        if (mode === 0o444) await assert.rejects(out.commit(), (x) => x.code === 6 && /read-only/.test(x.message));
+        else await out.commit();
+        assert.equal(fs.readFileSync(target, "utf8"), mode === 0o444 ? "before" : "after");
+      }
+      await assert.rejects(AtomicOutput.create(Buffer.from([0x61, 0xff])), (x) => x.reason === "bad-options");
+      await assert.rejects(AtomicOutput.create(`${dir}\\`), (x) => x.code === 6);
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+    assert.equal(fs.readdirSync(dir).length, 3);
+  });
+});
 
 test("paths as Buffers and file URLs; what cannot be held exactly is refused (FS-9)", { skip: !MODULE }, async () => {
   await scratch(async (dir) => {
