@@ -39,6 +39,8 @@ are released together from `core-vX.Y.Z` tags; see
     and the directories of new paths by the system, not by name (FS-10);
   - `/dev/stdout` and other descriptor paths, and a name the JVM cannot decode
     exactly, are `bad-options` as an output, report or ledger;
+  - an output that is a link to a name with a separator at its end (`new.fa/`)
+    is code 6 for `FhAtomicOutput` too (it was `bad-options`);
   - a path through a file (`in.fa/x`) is a new path for `check`, as for the
     engine; writing there is still code 6;
   - paths in a directory that does not exist are compared as written (F6);

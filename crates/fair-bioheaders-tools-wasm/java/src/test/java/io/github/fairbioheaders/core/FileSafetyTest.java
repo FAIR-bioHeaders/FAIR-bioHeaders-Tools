@@ -524,6 +524,31 @@ class FileSafetyTest {
         }
     }
 
+    /** FS-1: {@code Path.of} drops a separator at the end, a link's text keeps it. */
+    @Test
+    void aLinkToANameThatEndsInASeparatorReplacesNothing() throws Exception {
+        Assumptions.assumeTrue(!WINDOWS, "ln");
+        load();
+        Path input = Files.write(temporary.resolve("in.fa"), migrates);
+        for (String text : new String[] {"in.fa/", "new.fa/"}) {
+            Path link = temporary.resolve("link");
+            assertEquals(0, new ProcessBuilder("ln", "-s", text, link.toString()).start().waitFor());
+            assertEquals(6, assertThrows(FhException.class,
+                    () -> engine.migrateFile(input, link, FhCore.C_AUTO, null, 1 << 16)).code(), text);
+            assertEquals(6, assertThrows(FhException.class, () -> FhAtomicOutput.create(link)).code(), text);
+            assertArrayEquals(migrates, Files.readAllBytes(input));
+            assertEquals(List.of(input, link), List.copyOf(tree(temporary).keySet()));
+            Files.delete(link);
+        }
+        Path directory = Files.createDirectory(temporary.resolve("d"));
+        Path link = temporary.resolve("link");
+        assertEquals(0, new ProcessBuilder("ln", "-s", "d/", link.toString()).start().waitFor());
+        assertEquals("bad-options", assertThrows(FhException.class,
+                () -> engine.migrateFile(input, link, FhCore.C_AUTO, null, 1 << 16)).reason());
+        assertEquals("bad-options", assertThrows(FhException.class, () -> FhAtomicOutput.create(link)).reason());
+        assertEquals(List.of(), List.copyOf(tree(directory).keySet()));
+    }
+
     @Test
     void aFailedWriteLeavesAnOutputThatCannotBeCommitted() throws Exception {
         Path target = Files.writeString(temporary.resolve("out.fa"), "before");

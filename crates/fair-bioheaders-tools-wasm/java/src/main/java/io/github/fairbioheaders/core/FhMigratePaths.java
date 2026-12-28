@@ -160,9 +160,17 @@ public final class FhMigratePaths {
      * Refuse a written role that names an open descriptor, whatever is behind it (a redirected
      * file would be replaced under the process that has it open), or whose name is not exact as a
      * string: two such names could look equal (FS-3 and FS-9 of specs/021
-     * contracts/host-file-safety.md).
+     * contracts/host-file-safety.md). A link whose text ends in a separator is an
+     * I/O error (FS-1).
      */
     static void writable(String what, Path p, Path resolved) throws IOException {
+        // Only a link's text can end in a separator here: Path.of drops one, readSymbolicLink does not.
+        if (resolved.getFileName() != null && resolved.toString().endsWith(resolved.getFileSystem().getSeparator())) {
+            if (Files.isDirectory(resolved)) {
+                throw new FhException(3, what + " is not a regular file", "bad-options");
+            }
+            throw new FhException(6, what + " is a link to a directory's name, and there is none: nothing was written");
+        }
         if (!exact(resolved)) {
             throw new FhException(3, what + " has a name that this JVM cannot decode exactly", "bad-options");
         }
