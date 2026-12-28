@@ -1,13 +1,15 @@
 cff-version: 1.2.0
-title: FHR File Converter
-message: For a general description of FHR, cite the preferred paper; cite this resource
-  DOI for direct use.
+title: FAIR-bioHeaders Tools
+message: >-
+  For software use, cite the Zenodo version DOI matching the full release tag.
+  Rust releases use core-vX.Y.Z. The concept DOI covers the entire Tools
+  series, including the FHR File Converter. For the FHR standard, cite the
+  preferred paper below.
 type: software
 authors:
 - given-names: David
   family-names: Molik
   email: molik@fhref.org
-  affiliation: USDA ARS ABADRU
   orcid: https://orcid.org/0000-0003-3192-6538
 - given-names: Adam
   family-names: Wright
@@ -72,20 +74,46 @@ identifiers:
 - type: doi
   value: 10.5281/zenodo.24292408
   description: Zenodo version DOI for v0.12.0
+- type: doi
+  value: 10.5281/zenodo.24387470
+  description: Zenodo version DOI for v0.13.1
+- type: doi
+  value: 10.5281/zenodo.24943126
+  description: Zenodo version DOI for core-v0.1.0
+- type: doi
+  value: 10.5281/zenodo.24943366
+  description: Zenodo version DOI for core-v0.2.0
+- type: doi
+  value: 10.5281/zenodo.24943433
+  description: Zenodo version DOI for core-v0.3.0
+- type: doi
+  value: 10.5281/zenodo.24943451
+  description: Zenodo version DOI for core-v0.4.0
+- type: doi
+  value: 10.5281/zenodo.24943472
+  description: Zenodo version DOI for core-v0.5.0
+- type: doi
+  value: 10.5281/zenodo.24943486
+  description: Zenodo version DOI for core-v0.6.0
+- type: doi
+  value: 10.5281/zenodo.25064996
+  description: Zenodo version DOI for core-v0.7.0
+- type: doi
+  value: 10.5281/zenodo.25133668
+  description: Zenodo version DOI for core-v0.8.0
+- type: doi
+  value: 10.5281/zenodo.25218383
+  description: Zenodo version DOI for core-v0.9.0
+- type: doi
+  value: 10.5281/zenodo.25440759
+  description: Zenodo version DOI for core-v0.10.0
 repository-code: https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools
 url: https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools
 repository-artifact: https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools
-abstract: The lack of interoperable data standards among reference genome data-sharing
-  platforms inhibits cross-platform analysis while increasing the risk of data provenance
-  loss. Here, we describe the FAIR-bioHeaders Reference genome (FHR), a metadata standard
-  guided by the principles of Findability, Accessibility, Interoperability, and Reuse
-  (FAIR) in addition to the principles of Transparency, Responsibility, User focus,
-  Sustainability, and Technology (TRUST). The objective of FHR is to provide an extensive
-  set of data serialisation methods and minimum data field requirements while still
-  maintaining extensibility, flexibility, and expressivity in an increasingly decentralised
-  genomic data ecosystem. The effort needed to implement FHR is low; FHR’s design
-  philosophy ensures easy implementation while retaining the benefits gained from
-  recording both machine and human-readable provenance.
+abstract: >-
+  FAIR-bioHeaders Tools provides a shared Rust engine for reading and
+  validating embedded metadata and verifying file integrity. Native and
+  WebAssembly interfaces expose these operations to language bindings.
 keywords:
 - FAIR
 - TRUST
@@ -135,5 +163,5 @@ preferred-citation:
   start: bbae122
   year: 2024
 
-version: 0.13.1
-date-released: 2026-11-20
+version: core-v0.10.0
+date-released: 2026-12-20
