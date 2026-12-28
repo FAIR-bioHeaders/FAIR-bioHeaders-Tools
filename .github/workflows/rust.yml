@@ -81,8 +81,9 @@ jobs:
 
   test:
     name: test (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.changed == 'true'
+    # Also for the few files under docs/ and specs/ that engine tests read.
+    needs: [changes, changes-engine]
+    if: needs.changes.outputs.changed == 'true' || needs.changes-engine.outputs.changed == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -410,4 +411,5 @@ jobs:
             '.changes.result == "success" and .["changes-engine"].result == "success"
              and all(to_entries[]; .value.result == "success" or (.value.result == "skipped" and
                (if .key == "test-windows" then $engine == "false"
+                elif .key == "test" then $changed == "false" and $engine == "false"
                 else $draft == "true" or $changed == "false" end)))' > /dev/null

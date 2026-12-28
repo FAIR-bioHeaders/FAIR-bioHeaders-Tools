@@ -1921,6 +1921,8 @@ pub(crate) mod tests_hook {
         if let Err(e) = std::os::windows::fs::symlink_file(to, at) {
             // ERROR_PRIVILEGE_NOT_HELD
             assert_eq!(e.raw_os_error(), Some(1314), "{e}");
+            // CI's user has it: nothing may pass there unchecked.
+            assert!(std::env::var_os("CI").is_none(), "{e}");
             return false;
         }
         #[cfg(any(unix, windows))]

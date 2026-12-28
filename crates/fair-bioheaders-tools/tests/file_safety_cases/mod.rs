@@ -84,7 +84,11 @@ pub fn tag_holds(tag: &str) -> bool {
 
 fn can_link() -> bool {
     let dir = Scratch::new("can-link");
-    symlink(Path::new("target"), &dir.0.join("link")).is_ok()
+    let made = symlink(Path::new("target"), &dir.0.join("link"));
+    // Only a Windows user may lack the privilege; CI's has it, so no case is
+    // left out there unnoticed.
+    assert!(made.is_ok() || std::env::var_os("CI").is_none(), "{made:?}");
+    made.is_ok()
 }
 
 /// Whether permission bits do not hold for this user (root).
