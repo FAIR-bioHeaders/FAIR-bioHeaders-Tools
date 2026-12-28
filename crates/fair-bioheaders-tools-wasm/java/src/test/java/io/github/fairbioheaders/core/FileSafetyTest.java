@@ -258,9 +258,10 @@ class FileSafetyTest {
                     throw e;
                 } finally {
                     engine.moments = moment -> { };
-                    if (done[0] != (hook.isEmpty() ? 0 : 1)) {
+                    int expected = hook.isEmpty() ? 0 : 1;
+                    if (done[0] != expected) {
                         // Also when the call failed, whose error stays visible as the cause.
-                        throw new AssertionError("the hook ran " + done[0] + " times", thrown);
+                        throw new AssertionError("the hook ran " + done[0] + " times, not " + expected, thrown);
                     }
                 }
                 if (inputChanged(r)) {
