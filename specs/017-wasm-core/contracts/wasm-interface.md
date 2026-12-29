@@ -1018,7 +1018,9 @@ duplicate key is refused too), or over `metadata_bytes`, is `bad-options`. Each 
 names is in place: a host writes the ledger only after that output is
 committed (M8.3).
 
-**Files are the hosts'.** The module has no file system, so the named-path
+**Files are the hosts'.** The rules every host follows, and the cases each runs, are
+[host-file-safety.md](../../021-shared-binding-layer/contracts/host-file-safety.md)
+(specs/021). The module has no file system, so the named-path
 check and the atomic write (M10.6, M13.1) are each host's own, tested by
 name: JS `migrateFile`, `checkPaths` and `AtomicOutput`
 (`js/test/migrate-atomic.test.mjs`), Java `FhEngine.migrateFile`,

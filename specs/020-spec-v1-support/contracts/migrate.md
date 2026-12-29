@@ -1021,6 +1021,10 @@ limits above.
 
 ### M13.1 Rust (`fair-bioheaders-tools`, new module `migrate.rs`)
 
+`check_paths` and `AtomicOutput` below follow
+[host-file-safety.md](../../021-shared-binding-layer/contracts/host-file-safety.md) (specs/021), which
+states the file rules for every host.
+
 ```rust
 /// Options of one migration.
 #[derive(Clone, Debug, Default)]

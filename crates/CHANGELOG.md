@@ -7,6 +7,12 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+### File safety on every host (specs/021)
+
+The engine, the JavaScript and Java hosts and the Python wrapper follow one
+written contract, `specs/021-shared-binding-layer/contracts/host-file-safety.md`,
+and run one set of cases in CI.
+
 - **`migrate` file to file: four fixes** (specs/021 PR-15), in the engine, the C
   ABI and Python:
   - an input that is not a regular file is `bad-options` before it is opened;
@@ -113,6 +119,11 @@ are released together from `core-vX.Y.Z` tags; see
   no longer take two distinct files for one (F10). The input stays open until
   the `PathMigration` is committed or dropped. Windows builds
   gain `same-file`, `winapi-util` and `windows-sys`; other builds do not.
+### One shared layer behind the C, Python and Wasm bindings (specs/021)
+
+Reading options, writing documents, mapping errors and planning memory are each
+done once, for all three.
+
 - **Python: an engine error's message names its kind**, as the C ABI's and the
   Wasm module's do (specs/021 PR-13): `invalid argument: limit header_bytes
   must be positive` was `limit header_bytes must be positive`. So do
@@ -179,7 +190,7 @@ are released together from `core-vX.Y.Z` tags; see
 - **The Wasm module reads its engine options with the engine's own reader**
   (specs/021 PR-09). A key given twice, which 0.10.0 accepted and kept the
   last of, is now `FH_E_INVALID_ARGUMENT`, as every other options document
-  already refused it. So is a text over the default `metadata_bytes` or
+  already refused it (F3). So is a text over the default `metadata_bytes` or
   `yaml_nodes` (more than 19,998 draft lanes), and a number written as
   `{"$serde_json::private::Number": "1000"}`, which was read by accident. An
   unknown profile or lane over `scalar_bytes` (1 MiB) was `FH_E_INCOMPATIBLE`
@@ -221,6 +232,8 @@ are released together from `core-vX.Y.Z` tags; see
   earlier one: migrate options with 40,000 keys took 1.8 s to read, now
   12 ms. Many values under a very long key were as slow. The results, the
   errors and their lines are the same.
+
+### Specification v1.0.0 and `migrate` (specs/020), and the rest
 
 - **CI: the ABI 0.8 change completed the three-PR sequence.** #385 set
   `TOOLKIT_ABI_TRANSITION: '0.8'`. It is now cleared, and the toolkit jobs

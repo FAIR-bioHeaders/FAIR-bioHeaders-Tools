@@ -518,7 +518,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ !cancelled() }}
         with:
-          # The last 22 with libuv 1.50, whose `stat` and `fstat` disagree on
+          # The last 22 with libuv 1.49, whose `stat` and `fstat` disagree on
           # the device (js/index.js, sameInode).
           node-version: '22.16.0'
       - name: Node 22.16
