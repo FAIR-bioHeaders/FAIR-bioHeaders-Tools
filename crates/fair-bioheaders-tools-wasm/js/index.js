@@ -2257,7 +2257,18 @@ async function pathIdentity(node, p, name) {
   return { exists: false, at, parent, name: foldName(node, path.basename(at)) };
 }
 
-const sameInode = (a, b) => a.dev === b.dev && a.ino === b.ino;
+// One file, by device and inode. On Windows libuv 1.49 and 1.50 (Node 22.12 to
+// 22.16, 23.1 and later, 24.0 and 24.1) read the device of a path's `stat` from
+// the wrong field (0, or a part of the file's id), so it differs from the same
+// file's `fstat`; a volume that gives no number has 0. The file index alone
+// decides then: the same index on another volume is refused, never overwritten
+// (such as two new files of one name in the roots of two drives).
+function sameInode(a, b) {
+  if (a.ino !== b.ino) return false;
+  if (a.dev === b.dev) return true;
+  if (process.platform !== "win32") return false;
+  return a.dev === 0n || b.dev === 0n || /^1\.(49|50)\./.test(process.versions.uv ?? "");
+}
 
 function sameFile(a, b) {
   if (a.exists !== b.exists) return false;

@@ -235,7 +235,7 @@ lines in its description.
 
 ## Phase 21: User Story 4 — PR-21 Windows host lane (Q2)
 
-- [ ] T084 [US4] Add `file-safety-windows` to `.github/workflows/wasm.yml` (`windows-2025`; Node runner and `FileSafetyTest` only), filtered on the hosts' file code, the case file and the runners, and gating in `wasm-ok` (FR-035)
+- [X] T084 [US4] Add `file-safety-windows` to `.github/workflows/wasm.yml` (`windows-2025`; Node runner and `FileSafetyTest` only), filtered on the hosts' file code, the case file and the runners, and gating in `wasm-ok` (FR-035)
 
 ---
 

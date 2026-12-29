@@ -140,10 +140,13 @@ exactly refuses it with `bad-options` and never compares a lossy decoding.
 ## FS-10 Windows
 
 Identity by volume serial number and file index (engine via the `same-file` crate, `cfg(windows)`
-only; Java via `Files.isSameFile`; Node via `bigint` `stat` `dev`/`ino`). Paths longer than 260
-characters, UNC paths and paths on other volumes follow FS-2 unchanged. The rename is
-`MoveFileEx` with replace; another process holding the target open without delete sharing makes it
-an I/O error and keeps the target.
+only; Java via `Files.isSameFile`; Node via `bigint` `stat` `dev`/`ino`). Where Node's `stat` gives
+a wrong or no volume number (libuv 1.49 and 1.50, or 0), the file index alone decides (PR-21): two
+files on different volumes with one index are then `same-file`, such as two new files of one name in
+the roots of two drives (every NTFS root has the same index). Paths longer than 260 characters, UNC
+paths and paths on other volumes follow FS-2 unchanged. The rename is `MoveFileEx` with replace;
+another process holding the target open without delete sharing makes it an I/O error and keeps the
+target.
 
 An index is valid only while the file is open, so between `migrate_path` and its commit the engine
 keeps the input open on Windows; nothing can be renamed over it until then. A file that cannot be

@@ -158,6 +158,9 @@ class FileSafetyTest {
                     Files.delete(link);
                     yield true;
                 } catch (IOException | UnsupportedOperationException e) {
+                    // Only a Windows user may lack the privilege; CI's has it, so no case is
+                    // left out there unnoticed.
+                    assertTrue(System.getenv("CI") == null, "no symbolic links here: " + e);
                     yield false;
                 }
             }
@@ -184,7 +187,15 @@ class FileSafetyTest {
         Files.write(fresh, Files.readAllBytes(input));
         // Windows tells files apart by their times here (no file key).
         Files.setLastModifiedTime(fresh, java.nio.file.attribute.FileTime.fromMillis(1_000_000_000_000L));
-        Files.move(fresh, input, StandardCopyOption.REPLACE_EXISTING);
+        if (!WINDOWS) {
+            Files.move(fresh, input, StandardCopyOption.REPLACE_EXISTING);
+            return;
+        }
+        // Windows renames nothing over an open file, but lets it be moved away.
+        Path old = input.resolveSibling("replaced");
+        Files.move(input, old);
+        Files.move(fresh, input);
+        Files.delete(old);
     }
 
     private Outcome perform(Path dir, JsonNode c, Map<Path, Entry> before) throws Exception {
@@ -247,9 +258,10 @@ class FileSafetyTest {
                     throw e;
                 } finally {
                     engine.moments = moment -> { };
-                    if (done[0] != (hook.isEmpty() ? 0 : 1)) {
+                    int expected = hook.isEmpty() ? 0 : 1;
+                    if (done[0] != expected) {
                         // Also when the call failed, whose error stays visible as the cause.
-                        throw new AssertionError("the hook ran " + done[0] + " times", thrown);
+                        throw new AssertionError("the hook ran " + done[0] + " times, not " + expected, thrown);
                     }
                 }
                 if (inputChanged(r)) {

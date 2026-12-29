@@ -69,6 +69,25 @@ jobs:
         !.agent/**
         !.github/pull_request_template.md
 
+  changes-hosts:
+    # The Windows lane of the hosts' file-safety cases runs only when the
+    # hosts' file code, the cases or their runners change (specs/021 FR-035).
+    uses: ./.github/workflows/changed-paths.yml
+    with:
+      paths: |
+        crates/fair-bioheaders-tools-wasm/js/index.js
+        crates/fair-bioheaders-tools-wasm/js/package.json
+        crates/fair-bioheaders-tools-wasm/js/test/file-safety.test.mjs
+        crates/fair-bioheaders-tools-wasm/java/pom.xml
+        crates/fair-bioheaders-tools-wasm/java/src/main/**
+        crates/fair-bioheaders-tools-wasm/java/src/test/java/io/github/fairbioheaders/core/FileSafetyTest.java
+        crates/fair-bioheaders-tools-wasm/java/src/test/java/io/github/fairbioheaders/core/FhCoreTest.java
+        crates/fair-bioheaders-tools/tests/data/file-safety/**
+        examples/example.fhr.*
+        .gitattributes
+        .github/workflows/changed-paths.yml
+        .github/workflows/wasm.yml
+
   build:
     name: build and native cases
     needs: changes
@@ -462,6 +481,70 @@ jobs:
           path: target/oracle-seen
           if-no-files-found: ignore
 
+  file-safety-windows:
+    # The shared file-safety cases under Node and Java on Windows (specs/021
+    # FR-035), with the module the Linux build made. Not on drafts: it needs
+    # the build.
+    name: file safety (windows-2025)
+    needs: [changes-hosts, build]
+    if: needs.changes-hosts.outputs.changed == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      FH_WASM_REQUIRE: '1'
+    steps:
+      - name: Byte-exact checkouts with symbolic links
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.symlinks true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wasm-build
+          path: target
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '20'
+      - name: Node 20
+        run: &windows-node |
+          node -p '`Node ${process.version}, libuv ${process.versions.uv}`'
+          export FH_WASM_MODULE="$(cygpath -m "$GITHUB_WORKSPACE")/target/wasm-out/fhcore_wasm.wasm"
+          node --test "$CRATE/js/test/file-safety.test.mjs"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: ${{ !cancelled() }}
+        with:
+          # The last 22 with libuv 1.50, whose `stat` and `fstat` disagree on
+          # the device (js/index.js, sameInode).
+          node-version: '22.16.0'
+      - name: Node 22.16
+        if: ${{ !cancelled() }}
+        run: *windows-node
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: ${{ !cancelled() }}
+        with:
+          node-version: '24'
+      - name: Node 24
+        if: ${{ !cancelled() }}
+        run: *windows-node
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: ${{ !cancelled() }}
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: ${{ inputs.release-version == '' && 'maven' || '' }}
+          cache-dependency-path: ${{ env.CRATE }}/java/pom.xml
+      - name: Java 17
+        if: ${{ !cancelled() }}
+        working-directory: ${{ env.CRATE }}/java
+        run: |
+          mvn -B -ntp test -Dtest=FileSafetyTest -Dfhcore.require=true \
+            -Dfhcore.wasm="$(cygpath -m "$GITHUB_WORKSPACE")/target/wasm-out/fhcore_wasm.wasm"
+
   room-oracle:
     # The room oracle's baseline (specs/021 R-01, SC-002) may only shrink:
     # the Node and Chicory oracle lanes each wrote what they saw, and an
@@ -494,7 +577,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read # gh pr view (live draft state)
-    needs: [changes, build, deny, notices, packages, node, chicory, room-oracle]
+    needs: [changes, changes-hosts, build, deny, notices, packages, node, chicory, file-safety-windows, room-oracle]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -505,6 +588,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           PAYLOAD_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
           CHANGED: ${{ needs.changes.outputs.changed }}
+          HOSTS_CHANGED: ${{ needs.changes-hosts.outputs.changed }}
         run: |
           # The live draft state, not the event payload's: re-running a run
           # from while the pull request was a draft must not pass with the
@@ -518,11 +602,14 @@ jobs:
               echo "::warning::could not read the live draft state of #$PR; using the event payload ($PAYLOAD_DRAFT)"
             fi
           fi
-          echo "draft: $DRAFT (payload: $PAYLOAD_DRAFT), code changed: $CHANGED"
+          echo "draft: $DRAFT (payload: $PAYLOAD_DRAFT), code changed: $CHANGED, hosts' file code changed: $HOSTS_CHANGED"
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           # Skipped is accepted only where it is on purpose: a documentation-only
-          # change, or the heavy lanes of a draft pull request. Anywhere else
-          # every job must pass. (A job skipped because a job it needs failed
+          # change, the heavy lanes of a draft pull request, or the Windows
+          # lane of a change that does not touch the hosts' file code.
+          # Anywhere else every job must pass. (A job skipped because a job it needs failed
           # is caught by that failure, which is also in the list.)
-          echo "$NEEDS" | jq -e --arg draft "$DRAFT" --arg changed "$CHANGED" \
-            '.changes.result == "success" and all(.[]; .result == "success" or (.result == "skipped" and ($draft == "true" or $changed == "false")))' > /dev/null
+          echo "$NEEDS" | jq -e --arg draft "$DRAFT" --arg changed "$CHANGED" --arg hosts "$HOSTS_CHANGED" \
+            '.changes.result == "success" and .["changes-hosts"].result == "success"
+             and all(to_entries[]; .value.result == "success" or (.value.result == "skipped" and
+               ($draft == "true" or $changed == "false" or (.key == "file-safety-windows" and $hosts == "false"))))' > /dev/null
