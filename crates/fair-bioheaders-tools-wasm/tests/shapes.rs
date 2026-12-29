@@ -10,7 +10,7 @@
 //! interface returns against the keys the PyO3 binding sets (read from
 //! `fair-bioheaders-tools-python/src/lib.rs`) and the fields the C ABI
 //! exposes (the `FH_SEL_*`, `FH_CK_*`, `FH_PROV_*` and `FH_DIAG_*`
-//! constants of `fair-bioheaders-tools-capi/src/lib.rs`). A key added to,
+//! constants in `fair-bioheaders-tools-capi/src/`). A key added to,
 //! renamed in or dropped from one binding fails here until the others (or
 //! the documented differences below) follow.
 //!
@@ -46,6 +46,19 @@ fn crates() -> PathBuf {
 
 fn source(rel: &str) -> String {
     std::fs::read_to_string(crates().join(rel)).unwrap()
+}
+
+/// The C ABI's source: every file of its `src/`.
+fn capi_source() -> String {
+    let mut files: Vec<_> = std::fs::read_dir(crates().join("fair-bioheaders-tools-capi/src"))
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .map(|file| std::fs::read_to_string(file).unwrap())
+        .collect()
 }
 
 /// The body of `fn name` in `src` (up to the next top-level item).
@@ -154,7 +167,7 @@ fn assert_shared(py: &str, name: &str, document: &str, sets: &[&str]) {
 #[test]
 fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
     let py = collapse_calls(&source("fair-bioheaders-tools-python/src/lib.rs"));
-    let capi = source("fair-bioheaders-tools-capi/src/lib.rs");
+    let capi = capi_source();
     let engine = api::engine_new(b"").unwrap();
 
     // --- reports: a valid file (selection, checksum) and an invalid one
@@ -662,7 +675,7 @@ fn fhgm_keys_match_pyo3_fhgm_to_py_and_the_c_constants() {
     // (the shared document) and `raised_to_py`, and every `FH_FHGM_*` constant of
     // the C ABI against a value or key the document has.
     let py = collapse_calls(&source("fair-bioheaders-tools-python/src/lib.rs"));
-    let capi = source("fair-bioheaders-tools-capi/src/lib.rs");
+    let capi = capi_source();
     let engine = api::engine_new(b"").unwrap();
     let narrow = api::engine_new(br#"{"limits":{"header_lines":3}}"#).unwrap();
     let c1 = fhgm_carrier(&engine, None);
@@ -813,7 +826,7 @@ fn migrate_documents_and_ledgers_are_the_engines_on_every_binding() {
     use fair_bioheaders_tools::migrate::{Ledger, LedgerEntry, MigrateOptions};
 
     let py = source("fair-bioheaders-tools-python/src/migrate.rs");
-    let capi = source("fair-bioheaders-tools-capi/src/lib.rs");
+    let capi = capi_source();
     let wasm = source("fair-bioheaders-tools-wasm/src/api.rs");
     for (binding, src, calls) in [
         (
