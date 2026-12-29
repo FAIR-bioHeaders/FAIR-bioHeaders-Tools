@@ -451,8 +451,11 @@ test("as on Windows: a device number that `stat` gets wrong does not make one fi
     // Still another file, by its index.
     const e = engine();
     const settle = interfere(e, "replace-input-after-check", { input, output });
-    await assert.rejects(e.migrateFile(input, output), (x) => x.reason === "same-file");
-    settle();
+    try {
+      await assert.rejects(e.migrateFile(input, output), (x) => x.reason === "same-file");
+    } finally {
+      settle();
+    }
   };
   await as("1.50.0", 0n, works);
   await as("1.50.0", 0x7_0000n, works);
