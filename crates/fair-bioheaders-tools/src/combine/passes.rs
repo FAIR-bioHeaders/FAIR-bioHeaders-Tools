@@ -31,9 +31,6 @@ pub(super) fn invalid(message: String) -> CombineError {
     CombineError::Engine(EngineError::InvalidArgument { message })
 }
 
-/// The error when pass 2 did not read the bytes pass 1 hashed: `sequence`
-/// is the path read twice, `None` for a [`CombineStream`] (whose host fed
-/// both passes).
 /// The failure of a [`CombineStream`] whose second pass differs from its
 /// first ([`CombineError::is_sequence_changed`]).
 const SEQUENCE_CHANGED: &str =
@@ -50,6 +47,9 @@ impl CombineError {
     }
 }
 
+/// The error when pass 2 did not read the bytes pass 1 hashed: `sequence`
+/// is the path read twice, `None` for a [`CombineStream`] (whose host fed
+/// both passes).
 fn changed(sequence: Option<&Path>) -> CombineError {
     invalid(match sequence {
         Some(sequence) if descriptor_path(sequence) => format!(
