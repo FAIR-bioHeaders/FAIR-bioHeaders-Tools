@@ -123,15 +123,24 @@ fn every_exported_symbol_has_a_prototype() {
 
 #[test]
 fn no_macro_generates_an_export() {
-    let source = std::fs::read_to_string(manifest().join("src/lib.rs")).unwrap();
-    let mut rest = source.as_str();
+    let mut files = 0;
+    for file in std::fs::read_dir(manifest().join("src")).unwrap() {
+        let source = std::fs::read_to_string(file.unwrap().path()).unwrap();
+        no_macro_exports(&source);
+        files += 1;
+    }
+    assert!(files > 10, "read only {files} files of src/");
+}
+
+fn no_macro_exports(source: &str) {
+    let mut rest = source;
     while let Some(at) = rest.find("macro_rules!") {
         let body = &rest[at..];
         // The macro's body ends at the first line that closes it.
         let end = body.find("\n}\n").unwrap_or(body.len());
         assert!(
             !body[..end].contains("no_mangle"),
-            "a macro_rules! in src/lib.rs exports a symbol cbindgen cannot see"
+            "a macro_rules! in src/ exports a symbol cbindgen cannot see"
         );
         rest = &body[end.min(body.len())..];
         if end == body.len() {
