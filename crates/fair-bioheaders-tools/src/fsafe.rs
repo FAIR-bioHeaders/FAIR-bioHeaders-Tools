@@ -1000,6 +1000,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The table the Python wrapper reads too (specs/021 SC-009).
+    #[cfg(unix)]
+    #[test]
+    fn descriptor_numbers_are_those_of_the_shared_table() {
+        let table: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/data/file-safety/descriptor-numbers.json"
+        ))
+        .unwrap();
+        let rows = table["paths"].as_array().unwrap();
+        assert!(rows.len() >= 20);
+        for row in rows {
+            let mut path = row["path"].as_str().unwrap().to_owned();
+            if let Some(digit) = row["digit"].as_str() {
+                let times = row["times"].as_u64().unwrap();
+                path.push_str(&digit.repeat(usize::try_from(times).unwrap()));
+            }
+            let number = descriptor_number(Path::new(&path)).map(u64::from);
+            assert_eq!(number, row["number"].as_u64(), "{path:?}");
+        }
+    }
+
     /// As released: the output in the message, and no path or error number
     /// of their own (Python's exception class depends on them).
     #[test]

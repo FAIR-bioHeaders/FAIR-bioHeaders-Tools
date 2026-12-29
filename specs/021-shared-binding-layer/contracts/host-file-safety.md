@@ -166,9 +166,9 @@ Per platform:
   same device and inode; without one (Windows) a replacement with the same size, modification
   time and creation time stays undetected. Both windows are stated in the Java host's
   documentation.
-- Python wrapper (`replace-or-in-place`): its same-file check is by path (`os.path.samefile`,
-  `__init__.py:905`), so what stays open is the window between that check and `os.replace`
-  (`__init__.py:964`).
+- Python wrapper (`replace-or-in-place`): its same-file check is by path (`_same_file`,
+  `os.path.samefile`), so what stays open is the window between that check and `os.replace`
+  (`_replace`).
 
 ## FS-12 Conformance
 
@@ -212,6 +212,7 @@ every applicable case with it; each asserts that it ran its whole half.
   parent identity on Windows (`FhMigratePaths.java:100`, `toRealPath` when there is no file key:
   a canonical path, not FS-10's identity); FS-9
   (`FhMigratePaths.java:103`, where `fold(file.toString())` decodes the name).
-- Python wrapper (`crates/fair-bioheaders-tools-python/python/fair_bioheaders_tools/__init__.py`):
+- Python wrapper (`crates/fair-bioheaders-tools-python/python/fair_bioheaders_tools/__init__.py`),
+  done in PR-20 (the lines are those before it):
   FS-5 mode bits (line 963), FS-3 descriptor numbers (lines 885-898, D5, F8), FS-5 temporary
   name (`tempfile.mkstemp`'s `.NAME.XXXXXXXX.fhstrip.tmp` today, lines 949-951).

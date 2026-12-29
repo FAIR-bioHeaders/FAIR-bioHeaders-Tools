@@ -239,11 +239,18 @@ class FileSafetyTest {
                     }
                 };
                 String r;
+                Exception thrown = null;
                 try {
                     r = engine.migrateFile(input, output, FhCore.C_AUTO, null, 1 << 16);
+                } catch (Exception e) {
+                    thrown = e;
+                    throw e;
                 } finally {
                     engine.moments = moment -> { };
-                    assertEquals(hook.isEmpty() ? 0 : 1, done[0], "the hook");
+                    if (done[0] != (hook.isEmpty() ? 0 : 1)) {
+                        // Also when the call failed, whose error stays visible as the cause.
+                        throw new AssertionError("the hook ran " + done[0] + " times", thrown);
+                    }
                 }
                 if (inputChanged(r)) {
                     return new Outcome("input-changed", new TreeSet<>(), r);
