@@ -719,7 +719,7 @@ pub unsafe extern "C" fn fh_fhgm_diag_int(r: *const fh_fhgm, field: i32, v: *mut
 pub unsafe extern "C" fn fh_fhgm_free(r: *mut fh_fhgm) {
     let _ = plain(|| {
         if !r.is_null() && unsafe { (*r).tag } == TAG_FHGM {
-            unsafe { (*r).tag = TAG_DEAD };
+            mark_dead(unsafe { &mut (*r).tag });
             drop(unsafe { Box::from_raw(r) });
         }
         FH_OK

@@ -29,7 +29,7 @@ pub unsafe extern "C" fn fh_options_new(out: *mut *mut fh_options) -> fh_rc {
 pub unsafe extern "C" fn fh_options_free(o: *mut fh_options) {
     let _ = plain(|| {
         if !o.is_null() && unsafe { (*o).tag } == TAG_OPTIONS {
-            unsafe { (*o).tag = TAG_DEAD };
+            mark_dead(unsafe { &mut (*o).tag });
             drop(unsafe { Box::from_raw(o) });
         }
         FH_OK

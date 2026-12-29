@@ -422,7 +422,7 @@ pub unsafe extern "C" fn fh_written_diag_int(
 pub unsafe extern "C" fn fh_written_free(r: *mut fh_written) {
     let _ = plain(|| {
         if !r.is_null() && unsafe { (*r).tag } == TAG_WRITTEN {
-            unsafe { (*r).tag = TAG_DEAD };
+            mark_dead(unsafe { &mut (*r).tag });
             drop(unsafe { Box::from_raw(r) });
         }
         FH_OK
@@ -673,7 +673,7 @@ pub unsafe extern "C" fn fh_stats_diag_int(r: *const fh_stats, field: i32, v: *m
 pub unsafe extern "C" fn fh_stats_free(r: *mut fh_stats) {
     let _ = plain(|| {
         if !r.is_null() && unsafe { (*r).tag } == TAG_STATS {
-            unsafe { (*r).tag = TAG_DEAD };
+            mark_dead(unsafe { &mut (*r).tag });
             drop(unsafe { Box::from_raw(r) });
         }
         FH_OK

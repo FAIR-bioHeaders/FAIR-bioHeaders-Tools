@@ -246,7 +246,7 @@ pub unsafe extern "C" fn fh_parent_set_add_file(
 pub unsafe extern "C" fn fh_parent_set_free(s: *mut fh_parent_set) {
     let _ = plain(|| {
         if !s.is_null() && unsafe { (*s).tag } == TAG_PARENT_SET {
-            unsafe { (*s).tag = TAG_DEAD };
+            mark_dead(unsafe { &mut (*s).tag });
             drop(unsafe { Box::from_raw(s) });
         }
         FH_OK
@@ -958,11 +958,11 @@ pub unsafe extern "C" fn fh_parentlinks_json(
 pub unsafe extern "C" fn fh_parentlinks_free(r: *mut fh_parentlinks) {
     let _ = plain(|| {
         if !r.is_null() && unsafe { (*r).tag } == TAG_PARENT_LINKS {
-            unsafe { (*r).tag = TAG_DEAD };
+            mark_dead(unsafe { &mut (*r).tag });
             let mut owned = unsafe { Box::from_raw(r) };
-            owned.target.tag = TAG_DEAD;
+            mark_dead(&mut owned.target.tag);
             for row in &mut owned.parents {
-                row.result.tag = TAG_DEAD;
+                mark_dead(&mut row.result.tag);
             }
             drop(owned);
         }

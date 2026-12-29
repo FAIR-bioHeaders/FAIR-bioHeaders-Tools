@@ -371,7 +371,7 @@ pub unsafe extern "C" fn fh_seqcol_diag_int(r: *const fh_seqcol, field: i32, v: 
 pub unsafe extern "C" fn fh_seqcol_free(r: *mut fh_seqcol) {
     let _ = plain(|| {
         if !r.is_null() && unsafe { (*r).tag } == TAG_SEQCOL {
-            unsafe { (*r).tag = TAG_DEAD };
+            mark_dead(unsafe { &mut (*r).tag });
             drop(unsafe { Box::from_raw(r) });
         }
         FH_OK

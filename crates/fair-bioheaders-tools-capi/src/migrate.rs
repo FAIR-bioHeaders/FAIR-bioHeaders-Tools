@@ -631,7 +631,7 @@ pub unsafe extern "C" fn fh_migrated_commit(r: *mut fh_migrated, err: *mut *mut 
 pub unsafe extern "C" fn fh_migrated_free(r: *mut fh_migrated) {
     let _ = plain(|| {
         if !r.is_null() && unsafe { (*r).tag } == TAG_MIGRATED {
-            unsafe { (*r).tag = TAG_DEAD };
+            mark_dead(unsafe { &mut (*r).tag });
             drop(unsafe { Box::from_raw(r) });
         }
         FH_OK
@@ -779,7 +779,7 @@ pub unsafe extern "C" fn fh_atomic_output_commit(
 pub unsafe extern "C" fn fh_atomic_output_free(a: *mut fh_atomic_output) {
     let _ = plain(|| {
         if !a.is_null() && unsafe { (*a).tag } == TAG_ATOMIC {
-            unsafe { (*a).tag = TAG_DEAD };
+            mark_dead(unsafe { &mut (*a).tag });
             drop(unsafe { Box::from_raw(a) });
         }
         FH_OK

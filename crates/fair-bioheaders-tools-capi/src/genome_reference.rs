@@ -323,7 +323,7 @@ pub unsafe extern "C" fn fh_genome_reference_diag_int(
 pub unsafe extern "C" fn fh_genome_reference_free(r: *mut fh_genome_reference) {
     let _ = plain(|| {
         if !r.is_null() && unsafe { (*r).tag } == TAG_GENOME_REFERENCE {
-            unsafe { (*r).tag = TAG_DEAD };
+            mark_dead(unsafe { &mut (*r).tag });
             drop(unsafe { Box::from_raw(r) });
         }
         FH_OK

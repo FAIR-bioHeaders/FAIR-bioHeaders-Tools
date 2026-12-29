@@ -500,7 +500,7 @@ pub unsafe extern "C" fn fh_result_json(
 pub unsafe extern "C" fn fh_result_free(r: *mut fh_result) {
     let _ = plain(|| {
         if !r.is_null() && unsafe { (*r).tag } == TAG_RESULT && unsafe { (*r).owned } {
-            unsafe { (*r).tag = TAG_DEAD };
+            mark_dead(unsafe { &mut (*r).tag });
             drop(unsafe { Box::from_raw(r) });
         }
         FH_OK
