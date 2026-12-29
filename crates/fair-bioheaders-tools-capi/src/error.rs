@@ -36,7 +36,7 @@ pub unsafe extern "C" fn fh_error_message(
 pub unsafe extern "C" fn fh_error_free(e: *mut fh_error) {
     let _ = plain(|| {
         if !e.is_null() && unsafe { (*e).tag } == TAG_ERROR {
-            unsafe { (*e).tag = TAG_DEAD };
+            mark_dead(unsafe { &mut (*e).tag });
             drop(unsafe { Box::from_raw(e) });
         }
         FH_OK

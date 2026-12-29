@@ -254,6 +254,14 @@ const TAG_MIGRATED: u64 = 0x6668_6d69_6772_6174;
 const TAG_ATOMIC: u64 = 0x6668_6174_6f6d_6963;
 const TAG_DEAD: u64 = 0xdead_dead_dead_dead;
 
+/// Mark a handle dead as it is freed, so that a second free or a late call is
+/// likely to be refused. Volatile: the memory is released next, and a plain
+/// write there may be optimised away.
+fn mark_dead(tag: &mut u64) {
+    // SAFETY: `tag` is a valid, exclusive reference.
+    unsafe { std::ptr::write_volatile(tag, TAG_DEAD) };
+}
+
 /// Owned bytes with a trailing NUL that is not part of the length.
 #[derive(Clone, Debug, Default)]
 struct Bytes(Vec<u8>);

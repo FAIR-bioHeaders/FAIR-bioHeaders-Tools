@@ -148,7 +148,7 @@ pub unsafe extern "C" fn fh_stream_free(s: *mut fh_stream) {
     let _ = plain(|| {
         if !s.is_null() && unsafe { (*s).tag } == TAG_STREAM {
             let mut owned = unsafe { Box::from_raw(s) };
-            owned.tag = TAG_DEAD;
+            mark_dead(&mut owned.tag);
             drop(owned);
         }
         FH_OK

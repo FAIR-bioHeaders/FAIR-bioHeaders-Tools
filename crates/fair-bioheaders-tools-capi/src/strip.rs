@@ -256,7 +256,7 @@ pub unsafe extern "C" fn fh_strip_diag_int(r: *const fh_strip, field: i32, v: *m
 pub unsafe extern "C" fn fh_strip_free(r: *mut fh_strip) {
     let _ = plain(|| {
         if !r.is_null() && unsafe { (*r).tag } == TAG_STRIP {
-            unsafe { (*r).tag = TAG_DEAD };
+            mark_dead(unsafe { &mut (*r).tag });
             drop(unsafe { Box::from_raw(r) });
         }
         FH_OK
