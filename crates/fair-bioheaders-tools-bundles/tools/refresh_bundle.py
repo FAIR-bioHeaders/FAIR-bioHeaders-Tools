@@ -15,7 +15,9 @@ prepare it (``preRelease``) and the row is recorded under ``prepared`` with that
 commit (engine releases refuse such a bundle). Every byte is read from the
 commit with ``git show``, never from the working tree. It verifies every
 already-bundled released file against its tag, reuses a bundled file whose
-bytes are identical (relabelling prepared bytes a tag now carries), rewrites
+bytes are identical (relabelling prepared bytes a tag now carries), makes the
+newest tagged release the bundle's ``currentRelease``, ``current`` and
+``specCommit`` (a prepared one leaves them alone), rewrites
 the ``contracts`` table (file -> header type and contract version) and writes
 nothing unless every check passes.
 
@@ -184,6 +186,10 @@ def upstream_tag_commit(tag, remote=CANONICAL):
     return refs.get(f"refs/tags/{tag}^{{}}") or refs.get(f"refs/tags/{tag}")
 
 
+def version_key(release):
+    return tuple(int(part) for part in release[1:].split("."))
+
+
 def ordered(bundle):
     """The manifest with its keys in a fixed order (absent keys left out)."""
     keys = (
@@ -317,6 +323,15 @@ def spec(checkout, release, data=DATA, upstream=upstream_tag_commit):
     prepared.pop(release, None)
     if not tagged:
         prepared[release] = {"commit": commit}
+    if tagged and version_key(release) >= version_key(bundle["currentRelease"]):
+        # The newest tagged release is the bundle's own current one, and its
+        # commit is the ``spec_commit`` every report names. (Which release a
+        # reader treats as current is its profile's ``currentRelease``.)
+        bundle |= {
+            "currentRelease": release,
+            "specCommit": commit,
+            "current": dict(new_row),
+        }
     # A prepared file no row names any more (its bytes changed) is dropped.
     named = {f for r in releases.values() for f in r.values()}
     named |= {d["file"] for d in bundle.get("drafts", {}).values()}

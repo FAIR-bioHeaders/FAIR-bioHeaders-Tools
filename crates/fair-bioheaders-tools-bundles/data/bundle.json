@@ -1,12 +1,12 @@
 {
   "bundleVersion": 1,
   "note": "Digest-pinned schema bytes and the V1-V7 selection table. Releases up to v0.8.0 were copied from the FAIR-bioHeaders toolkit 0.13.1 bundle (bioheaders/schemas/bundled.json, pins.json); later releases from the Specification (tools/refresh_bundle.py --spec). 'prepared' names releases read from an untagged Specification commit (specs/020). Regenerate with tools/refresh_bundle.py; never edit schema bytes by hand.",
-  "currentRelease": "v0.8.0",
-  "specCommit": "72cb46b98160ecc7a7f20ef579a6879d5030c40b",
+  "currentRelease": "v1.0.0",
+  "specCommit": "fde0e6d01aa6ff564f33e1c07f84d587a2950af9",
   "current": {
-    "FHR": "fhr-2.1.json",
-    "FHP": "fhp-1.2.json",
-    "FHGFF3": "fhgff3-1.2.json",
+    "FHR": "fhr-3.0.json",
+    "FHP": "fhp-2.0.json",
+    "FHGFF3": "fhgff3-2.0.json",
     "FHT": "fht-1.0.json"
   },
   "releases": {

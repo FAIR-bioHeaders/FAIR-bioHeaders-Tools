@@ -21,10 +21,13 @@ Upgrading:
 - **The default profile is `family-1` on every host, Python included.** A
   record that cites the unversioned raw-main schema is read as v1.0.0. One that
   states FHR 2.0 or 2.1, or FHP or FHGFF3 1.0 to 1.2, is read against v0.8.0
-  with a `V8.earlier-major` warning. FHR 1 records are read as before (V6). Select the `python` profile to keep the 0.10.0
-  reading. Files that cite a tagged release are read as before.
+  with a `V8.earlier-major` warning. FHR 1 records are read as before (V6).
+  Select the `python` profile to keep the 0.10.0 reading. Files that cite a tagged release are read as before.
 - **Under `python` and `test-narrow` a v1.0.0 citation is
   `NOTRUN.outside-profile`**: it is not checked, and never reported as valid.
+- **Reports name Specification v1.0.0's commit** in `spec_commit`
+  (`fde0e6d`), the newest release the engine bundles, under every profile. The
+  profile and the record's own selection say which release was applied.
 - **The C ABI moves from 0.7 to 0.8.** The change is additive (`migrate`), but
   development ABIs must match exactly, so the Python toolkit's engine mode
   needs a toolkit that requires ABI 0.8.
