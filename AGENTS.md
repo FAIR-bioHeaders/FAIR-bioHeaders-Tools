@@ -23,25 +23,21 @@ explicit requirements for releases, publication and deployment.
 - Research workflows for this repository: [`replication-package`](.agent/.claude/skills/replication-package/SKILL.md).
 - Shared review and fixture workflows: [`fair-bioheaders`](.agent/.claude/skills/fair-bioheaders/SKILL.md), [`requirements-review`](.agent/.claude/skills/requirements-review/SKILL.md), [`fixture-provenance`](.agent/.claude/skills/fixture-provenance/SKILL.md).
 
-## CI ownership during the Python transition
+## CI ownership
 
-Tools-Python owns ordinary toolkit development and testing. In Tools, the
-required `python-ci-ok` check lives in `python-ci.yml` for PRs and merge
-groups. It calls `pytest.yaml` on affected paths and requires the build matrix,
-FHT and FHGM to succeed. Keep its paths in sync with the main push filter
-in `pytest.yaml`, which also retains manual dispatch. Until D6 approval,
-preserve that test coverage. To roll back the split, revert both workflow
-changes together so there is exactly one required check producer. Galaxy
+Tools-Python owns toolkit development and testing. Here, the required
+`python-ci-ok` check (`python-ci.yml`) fails if any part of the retired Python
+toolkit is added back. `engine-python.yml` runs the Tools-Python suite, at the
+commit it pins, against the engine built from the commit under test. Galaxy
 wrapper and metadata-tool validation belong to `galaxy-tools.yml`, using the
 hash-verified released toolkit; `galaxy-roundtrip.yml` remains separate.
-`python-infrastructure-lint.yml` covers Python changes and lint configuration,
-including Tools-owned release scripts and CI guards. Engine binding/release
-qualification remains separate from the legacy toolkit workflow.
+`python-infrastructure-lint.yml` lints the Python that stays here: release
+scripts, binding tests, generators and CI guards.
 
 ## Current repository context
 
-This is the active family toolkit, including installed commands and the Claude
-Code plugin. The former FHR-File-Converter repository name redirects here (verified 2026-11-20); it is not a deleted repository.
+This is the shared Rust engine and its bindings. The installed commands and the
+Python library are in Tools-Python. The former FHR-File-Converter repository name redirects here (verified 2026-11-20); it is not a deleted repository.
 Redirects are not a guarantee against future reuse of the old name. The shared specification publishes
 contracts; type repositories develop them. Bundle reviewed, versioned schemas
 with provenance and explicit supported-version behavior. A new parser/form/export
@@ -54,32 +50,24 @@ bytes, never main.
 
 ## Python toolkit lives in FAIR-bioHeaders-Tools-Python (since 0.14.0)
 
-The Python toolkit (`fair-bioheaders`/`fhr`, the `bioheaders` package, its
-tests, data, docs, scripts, plugin and packaging) moved to
+The Python toolkit (`fair-bioheaders`/`fhr`, the `bioheaders` package) moved to
 [FAIR-bioHeaders-Tools-Python](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python)
-by a history-preserving import (Tools#206; record in its `docs/relocation/`).
-Those files remain here only until the gated Tools#206 D6 step 5 cleanup; do
-not delete them outside that step (the check below does not block deletions,
-because the cleanup PR needs them, so reviewers confirm it is that step). The
-toolkit sections further down (repository map, verification, release and
-plugin bumps) describe those files as they stand here until the cleanup; their
-maintained versions are in Tools-Python's AGENTS.md. Make every Python-toolkit change, including
-the opt-in engine adapter `bioheaders/_engine.py`, in Tools-Python, with
+by a history-preserving import (Tools#206), and the copy here was removed
+(Tools#266). Make every toolkit change there, with
 `Refs FAIR-bioHeaders/FAIR-bioHeaders-Tools#N` for a Tools issue. This
-repository takes the Rust core (`crates/`, `fuzz/`, Cargo files, `rust.yml`,
-`engine-python.yml`, `specs/006-*` onward) and `galaxy/`.
+repository takes the Rust engine (`crates/`, `fuzz/`, Cargo files, `release/`,
+`specs/006-*` onward) and `galaxy/`.
+
+Kept on purpose: `bioheaders/assess/data/*.schema.json` (their raw addresses are
+published `$id` targets), the sample files in `examples/`, `tests/data/` and
+`tests/fixtures/` that the engine's tests and parity manifests name, and
+`tests/galaxy_metadata_tool_test.py`. Never edit the bytes
+of a sample file: the manifests record their digests.
 
 The `Python toolkit paths` check (`.github/workflows/python-owned-paths.yml`,
-rules in `.github/python-owned-paths.txt`) fails a PR that adds or changes an
-owned path here and warns on the Python workflows that still run here until the
-cleanup and on deletions. Rust work may read toolkit files (the bundle refresh
-reads `bioheaders/schemas/`; `engine-python.yml` runs the toolkit suite here;
-`docs/TERMS.md`, read by the diagnostics-registry test, is exempt) but must not
-change owned ones. A maintainer may apply the `python-path-exception`
-label for an intended change, which must then also be carried to Tools-Python.
-Work that changed these paths here after the import cut was carried by
-Tools-Python's post-import sync 1; keep both lists in step with its
-`docs/relocation/python-paths*.txt`.
+rules in `.github/python-owned-paths.txt`) also fails a PR that adds or changes
+an owned path. A maintainer may apply the `python-path-exception` label for an
+intended change.
 
 ## Schema additions and their own development cycle
 
@@ -138,13 +126,13 @@ it as current authority.
 
 ## Repository map
 
-`bioheaders/__init__.py` holds the mapping, input/output methods, and packaged schema loading. `bioheaders/cli.py` implements all installed commands: the `bioheaders` subcommands and the eleven `fhr-*` entry points share one implementation per command. `fhr.py` is the deprecated `fhr` import name (an alias of `bioheaders`, warning once); the `fhr/` directory is not a package and only keeps `cli.py` and `fhr_schema.json` for FAIR-bioHeaders-Specification's checkout checks. Old top-level and FASTA/GFA scripts are compatibility wrappers. `bioheaders/faidx.py` implements `bioheaders faidx` (issue #108): samtools-compatible `.fai`/`.gzi` indexes for FASTA with a header, following htslib's `fai_build_core`; `tests/faidx_test.py` compares it with samtools and pysam when they are installed. `bioheaders/metadata.py` implements `bioheaders metadata` (issue #171, specs/004-bioheaders-metadata): FHR metadata from typed options, validated with the checksum requirement set aside (the output has no checksum; `combine` writes it), and streaming `vitalStats` from FASTA under the contig/scaffold definitions in the README; `tests/metadata_test.py` covers it, including metadata → combine → verify. `bioheaders/jsonld.py` writes and reads canonical JSON-LD (FAIR-bioHeaders-Specification docs/JSONLD.md); `bioheaders/fhr.context.jsonld` is a byte-identical copy of FAIR-bioHeaders-Specification `jsonld/fhr.context.jsonld`, included in distributions, and `examples/*.fhr.jsonld` match the specification's examples. `bioheaders/fhp.context.jsonld` is the reviewed FHP-Specification context, and `bioheaders/fhp_microdata.py` implements the FHP microdata binding. `bioheaders/fhr_schema.json` is included in distributions; root and `fhr/` `fhr_schema.json` are compatibility copies. `compat/fhr` builds the code-free `fhr` distribution that requires the same `fair-bioheaders` version. `tests/fhr_test.py` covers semantic round trips, validation, and exact-byte sequence helpers; `tests/bioheaders_test.py` covers the `bioheaders` command and the `fhr` compatibility names. Poetry config defines twelve installed console commands today — `bioheaders` plus eleven `fhr-*` names (`tests/bioheaders_test.py::test_compat_distribution_matches` pins that count and mirrors them in `compat/fhr`); a thirteenth, `bioheaders-pin-audit`, is described under "Bundled schemas" below and is not an `fhr-*` name. The `fhr-*` commands are public API and must not print deprecation notices. `bioheaders/assess/` implements `bioheaders assess` (FAIR-bioHeaders-Specification feature 010): `sniff`, `conventions` and `synonyms` read the header, `rubric` derives the 41 indicator statuses, `suggestions`, `links`, `related` and `circumstantial` handle suggestions and related-file checks, `conformance` validates FHR headers, `render` writes the reports, `batch` runs batch mode and `online` (imported only with `--online`) does the opt-in resolution. Its versioned data files (`rubric.json`, `synonyms.json`, `reference/*.json` and their schemas, and `assessment-report.schema.json`, byte-identical to the specification's contract) live in `bioheaders/assess/data/` and are included in distributions. `tests/assess_*_test.py` run with sockets disabled (`tests/conftest.py`), except tests marked `online_local`, which use a server on 127.0.0.1. `scripts/bench_assess.py` is the SC-004 benchmark (not packaged).
+The engine and its bindings are described under "Rust core" below.
 
-`plugins/fair-bioheaders` is the Claude Code plugin (one skill) and `.claude-plugin/marketplace.json` its marketplace; neither is packaged. The plugin's `plugin.json` `version` follows the package version, so bump it in every release (`tests/claude_plugin_test.py` checks this), and keep the skill's commands and schema table in step with the CLI and bundled schemas.
+`plugins/fair-bioheaders` is the Claude Code plugin (one skill) and `.claude-plugin/marketplace.json` its marketplace; neither is packaged. The plugin's `plugin.json` `version` follows the package version in Tools-Python, where it is maintained; keep the skill's commands and schema table in step with the CLI and bundled schemas.
 
-`galaxy/tools/fair_bioheaders` holds the Galaxy wrappers (not packaged), laid out for galaxyproject/tools-iuc. Their `@TOOL_VERSION@` in `macros.xml` also follows the package version (`galaxy-tools.yml` checks this), so bump it, and reset `@VERSION_SUFFIX@` to 0, in every release; keep the wrappers' options in step with the CLI.
+`galaxy/tools/fair_bioheaders` holds the Galaxy wrappers (not packaged), laid out for galaxyproject/tools-iuc. Their `@TOOL_VERSION@` in `macros.xml` follows the released toolkit version (`galaxy-tools.yml` checks this); keep the wrappers' options in step with the CLI.
 
-## Rust core (Project 14 Phase 1, development branch `p14-rust-core`)
+## Rust core (Project 14)
 
 `Cargo.toml` is a workspace of four crates under `crates/` (specs/006): `fair-bioheaders-tools` (the
 read/validate/verify engine: framing, SHA-512/256 coverage, portable YAML/JSON with exact numbers,
@@ -161,14 +149,13 @@ export FH_SPEC_V060=<Specification checkout at 0ae18b00> FH_SPEC_34BBE21A=<check
 cargo test --workspace --exclude fair-bioheaders-tools-python --locked   # receipts in target/receipts/
 maturin build --release -m crates/fair-bioheaders-tools-python/Cargo.toml -o dist
 pip install dist/*.whl && (cd /tmp && pytest <repo>/crates/fair-bioheaders-tools-python/tests)
-BIOHEADERS_ENGINE=rust poetry run pytest   # the toolkit suite with the opt-in engine backend
 ```
 
 A missing corpus is a failure, never a skip (`FH_ALLOW_MISSING_CORPUS=1` exists for local work outside
 CI only). Expectations come only from the specification manifests; never regenerate them from engine or
 toolkit output. Diagnostic codes in `crates/fair-bioheaders-tools/src/diagnostics.rs` are append-only
-(`diagnostics.snapshot.json`). The toolkit's default backend stays the pure-Python reader;
-`bioheaders/_engine.py` is the opt-in adapter; it is maintained in Tools-Python (carried by its post-import sync 1).
+(`diagnostics.snapshot.json`). The toolkit's engine adapter
+(`bioheaders/_engine.py`) is maintained in Tools-Python.
 
 ## Using FAIR-bioHeaders in another project
 
@@ -199,12 +186,9 @@ For assistants and people adding FAIR-bioHeaders headers to data in another proj
 Run relevant checks from the repository root:
 
 ```bash
-poetry install
-poetry run pytest
-poetry run ruff check .
-poetry run isort . --check-only
-poetry run black . --check
-poetry run mypy -p bioheaders
+cargo fmt --all --check
+cargo clippy --workspace --exclude fair-bioheaders-tools-python --all-targets --locked -- -D warnings
+cargo test --workspace --exclude fair-bioheaders-tools-python --locked
 ```
 
 For schema changes, inspect compatibility of valid existing instances, required
@@ -438,102 +422,21 @@ question for maintainer disposition — do not invent permissions, ownership or 
 conclusions. Flag for review: derived data with unclear upstream authority, cross-jurisdictional
 public-domain equivalence, and newly generated datasets built from mixed-license sources.
 
-**Bundled schemas:** `compat/fhr/LICENSE` must remain identical to the root LICENSE so the
-compatibility distribution ships the complete MPL and historical USDA notice. Preserved
-frozen snapshots, exact-byte fixtures, pins and provenance records in `bundled.json`,
-`pins.json` and conformance suites are immutable published artifacts — not subject to relicensing.
+**Bundled schemas:** Preserved frozen snapshots, exact-byte fixtures, pins and provenance
+records in `crates/fair-bioheaders-tools-bundles/data` and conformance suites are immutable published artifacts — not subject to relicensing.
 
 ## Bundled schemas, streaming and workflow integrations
 
-Current release preparation deliberately bundles actual specification v0.6.1,
-v0.7.0 and v0.8.0 tag artifacts, with FHT 1.0 available by default through shared
-publication citations. Owning FHT raw-main remains a distinct historical V7 lane;
-its switch does not gate published FHT. Fixed FHT HTML itemtype is the schema
-`$id` at v0.7.0, including when later family releases repeat that same contract.
-No FHT JSON-LD/context/DCMI adoption follows. External w3id redirect deployment
-is independent and remains unverified here. Native FHGM0.1 is separately bundled from actual v0.8.0; toolkit 0.13.1 is published; future publication
-remains separate. Do not add an FHGM header registry row.
+`crates/fair-bioheaders-tools-bundles/data/bundle.json` lists every bundled
+Specification release with its digests; `tools/refresh_bundle.py` adds one from
+its tag. Never edit schema bytes. Selection rules V1 to V8 are defined in the
+Specification's `docs/SCHEMA-VERSIONS.md`. Native FHGM 0.1 is a separate model
+contract, not a fifth header schema. A base-header and checksum pass does not
+establish model or biological validation.
 
-`bioheaders/schemas/bundled.json` selects immutable released schemas and
-historical snapshots. Current family release v0.8.0 repeats the four header
-contracts from v0.7.0; normal FHT 1.0 support ships in toolkit 0.13.1.
-`bioheaders/selection.py` implements record-aware selection: use
-`select_record()`/`schema_for()`, never just `select(record["schema"])` when
-validating a record. Shared selection rules V1–V6 are defined in the publication authority
-`docs/SCHEMA-VERSIONS.md`. V6 needs the entire record: an FHR 1 record citing
-raw-main with numeric `schemaVersion: 1` selects v0.3.1 with a warning. The
-historical V7-style owning FHT replay uses `BIOHEADERS_EXPERIMENTAL_FHT=1`
-and `bundled.json`'s `drafts.FHT` immutable commit/SHA-256 pins; warnings name
-both (Tools #162). Nothing in this packet removes that lane.
-Historical owning FHT replay remains explicitly opt-in;
-native FHGM 0.1 is a separate model contract, behind its independent gate, not a
-fifth header schema. See docs/FHT-PUBLICATION-CANDIDATE.md and docs/FHGM-MODEL.md.
-Preserve frozen snapshots, exact-byte fixtures, pins and provenance. Keep
-serialization and layer support explicit; a base-header/checksum pass does not
-establish model or biological validation. Preserve stdin/pipes and gzip/BGZF,
-bounded processing, exact byte coverage and ordinary comments. Test changed
-input paths rather than only small metadata round trips.
-
-The [maintained Python toolkit capability matrix](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python/blob/main/docs/CAPABILITY-MATRIX.md) and its CI,
-including manual dispatch, live in Tools-Python. Update the generator, registry
-or tests there rather than hand-editing the tables. The 0.13.1 matrix
-in this checkout is retained as historical evidence. Tools native/Wasm,
-Python engine/ABI, ordinary pytest, pin audit and Galaxy checks are separate;
-the matrix handoff does not retire them.
-Preserve stdin/pipes and gzip/BGZF handling, bounded processing, exact byte coverage
-and ordinary comments when changing sequence readers/writers. Test the changed
-input paths, not just a small uncompressed metadata round trip.
-
-- **FHGM model checks (opt-in, `bioheaders/fhgm.py`):**
-  `BIOHEADERS_EXPERIMENTAL_FHGM=1` enables model checks; published native 0.1
-  from shared v0.8.0 is selected through `modelContracts.FHGM`, outside the
-  four-header registry. `BIOHEADERS_FHGM_CONTRACT=draft` explicitly replays
-  unchanged historical owning V7 bytes and warnings; unknown selections fail.
-  No FHGM header schemaVersion or in-record schema field is added. Model,
-  released FHGFF3 base, checksum and feature/biology results stay separate;
-  feature/biology is always not-run here. A closed implementation gate does not
-  evaluate model rules. Preserve the accepted v0.5.0/v0.6.0 carrier allowlist,
-  historical92-suite and original291 payloads. Native92×2-base tests reuse the
-  digest-pinned owning twin derivation, not a second model validator. See
-  `docs/FHGM-MODEL.md`; publication, installed package and downstream promotion
-  remain separately measured steps.
-
-- **Cross-repo pin audit (new command, advisory only):** `bioheaders/pins.json`
-  enumerates every cross-repo contract reference this repository holds in the five
-  classes — the four of FAIR-bioHeaders-Specification#241 (`released-contract`
-  (a specification **tag**), `draft-contract` (a commit), `conformance-suite` (the
-  suite's own commit) and `base-carrier` (the released schema a draft embeds, at the
-  tag it pins)) plus the byte-copied-tree class `copied-tree`
-  (FAIR-bioHeaders-Tools#163): a whole vendored directory under one consumer
-  provenance record, scored per path by SHA-256 of the authority bytes at the
-  named revision — never by size, because same-size/different-digest files are
-  the ordinary drift shape — with present-on-one-side counts for
-  recorded-but-missing, in-tree-unrecorded, authority-only (`prefixes`
-  enumeration) and sibling-record (`against_provenance`) path sets. A copied
-  tree of released material pinned at a branch is unusable under rule 1, exactly
-  like a released file row; a consumer with **no** provenance record reports
-  `ABSENT`, this repository's unrecorded `examples/` tree included. `bioheaders/pin_audit.py` implements
-  `bioheaders-pin-audit`, the thirteenth console script (`bioheaders` plus twelve
-  `fhr-*` names, which stay frozen and mirrored in `compat/fhr`, plus this one), and
-  resolves each row against the authoritative bytes **at that revision**: tags for
-  released material, never `main`, because a self-consistency gate cannot detect
-  drift both sides share. It reports `FRESH`/`DRIFT`/`ABSENT`, runs a 404 control
-  probe on every backend and downgrades a backend that answers the nonsense path,
-  probes tracked files for unresolved merge-conflict markers (`git grep -I`),
-  labels draft rows `draft, not acceptance`, and writes nothing: exit status is 0
-  whatever it finds unless `--exit-on-drift` is passed. Refreshing a pin stays a
-  deliberate, dated commit. `.github/workflows/pin-audit.yml` runs it on a schedule;
-  findings never fail the job, but a crash of the audit (exit 2) does. See
-  docs/PIN-AUDIT.md for the measured table and the red/green proof.
-
-`bioheaders-pin-audit --against-default --consumers` adds read-only advisory
-content/consumer evidence (Tools#167). A currency verdict requires verified pin
-integrity; default-content differences invalidate no historical release pin.
-Preserve recorded commit meanings, compare digests rather than ancestry/counts,
-and never auto-repin. The known-consumer table is not native acceptance or the
-whole-federation inventory. Derived subsets remain conformance-suite
-relationships, with declared filters and explicit limits on what was checked.
-See `docs/PIN-AUDIT.md`; pin-reconciliation proposals require separate approval.
+Preserve stdin/pipes and gzip/BGZF handling, bounded processing, exact byte
+coverage and ordinary comments when changing sequence readers or writers. Test
+the changed input paths, not just a small uncompressed metadata round trip.
 
 The `fairbioheaders/{combine,validate,convert,verify}` modules are merged into
 `nf-core/modules`; use `nf-core modules install fairbioheaders/<module>` in consuming
@@ -542,14 +445,3 @@ Dockstore workflow live in
 FAIR-bioHeaders/FAIR-bioHeaders-Nextflow (Dockstore entry
 `github.com/FAIR-bioHeaders/FAIR-bioHeaders-Nextflow/fair-bioheaders`); make workflow
 changes there. The old Dockstore entry for this repository is archived.
-
-The Dockerfile builds from a specified released wheel. `.github/workflows/dockerfile.yml`
-builds the newest release's image, so a successful Dockerfile check does not test
-unreleased Python changes. Coordinate source tests and explicit candidate-image
-checks when both change. `.github/workflows/container.yml` smoke-tests amd64 and
-arm64, then publishes released images; follow its tag/latest rules. Runtime,
-container and plugin pin changes must state their scope, not silently
-upgrade one another. Do not publish an image merely to validate a documentation
-change. Keep the oldest supported Python (3.10) in CI on a runner with available
-builds (currently 24.04); review runtime availability before replacing pinned
-runner images.
