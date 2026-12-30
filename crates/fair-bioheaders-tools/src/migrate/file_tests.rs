@@ -620,6 +620,43 @@ fn metadata_json_is_rewritten_only() {
     assert_eq!(m.output_bytes, output.len() as u64);
 }
 
+/// Specification#330: a change states `-0.0` with its sign, as the source
+/// and the output have it, in every form a record is written in.
+#[test]
+fn a_change_keeps_the_sign_of_a_negative_zero() {
+    let engine = engine();
+    let mut record = fhr21();
+    set(&mut record, "/checksum", s(PLACEHOLDER));
+    set(&mut record, "/x-old", s("OLD"));
+    let old = "[-0.0, 0.0, -0]";
+    let json = record.to_json().to_string().replace(r#""OLD""#, old);
+    let yaml = format!("{}x-old: {old}\n", {
+        let mut record = record.clone();
+        let Value::Object(items) = &mut record else {
+            panic!("an object")
+        };
+        items.retain(|(key, _)| key != "x-old");
+        crate::serialize::yaml(&record).unwrap()
+    });
+    let options = with_ops(
+        r#"[{"op":"replace","path":"/x-old","value":{"n":[-0.0, 0.0, -0.00e5, -0, -1.50]}}]"#,
+    );
+    for (container, text) in [
+        (Container::MetadataJson, json),
+        (Container::MetadataYaml, yaml),
+    ] {
+        let m = migrate(&engine, container, text.as_bytes(), &options);
+        let document = m.to_json(&engine);
+        assert_eq!(document, m.to_json_value(&engine).to_string());
+        assert!(
+            document.contains(r#""from":[-0.0,0.0,0],"to":{"n":[-0.0,0.0,-0.0,0,-1.5]}"#),
+            "{document}"
+        );
+        let output = String::from_utf8(m.output.unwrap()).unwrap();
+        assert_eq!(output.matches("-0.0").count(), 2, "{output}");
+    }
+}
+
 // ---- check_only ----
 
 #[test]

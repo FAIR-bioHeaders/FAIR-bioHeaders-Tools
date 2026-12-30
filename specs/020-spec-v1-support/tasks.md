@@ -594,7 +594,8 @@ the merge command to a maintainer.
   Also found in the P11 fixes, engine-side: an operation value `-0.0` is written to the
   output as `-0.0` but the M9 document's `changes[].to` gives `0.0` (the document's number
   form drops the sign); every binding's report inherits it. Decide whether `changes[]` must
-  keep it.
+  keep it. Decided 2026-12-23 (Specification#330): it must; done with
+  `binding::document::Signed`.
 
   **Review-thread fixes (graphify-labs bot, PRs #378 to #381)**, kept apart from David's
   decisions above. Each is a separate commit on `v1-t054a-decisions`; CHANGELOG "Fixed

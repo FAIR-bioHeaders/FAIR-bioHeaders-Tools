@@ -475,13 +475,20 @@ impl Number {
     /// says whether it is exact, which costs far more.
     pub fn to_f64(&self) -> f64 {
         let value = self.nearest_f64();
-        if value == 0.0
-            && self.kind == NumberKind::Decimal
-            && self.lexeme.trim_start().starts_with('-')
-        {
+        if value == 0.0 && self.is_negative_decimal() {
             return -0.0;
         }
         value
+    }
+
+    fn is_negative_decimal(&self) -> bool {
+        self.kind == NumberKind::Decimal && self.lexeme.trim_start().starts_with('-')
+    }
+
+    /// Whether this is a decimal zero written with a minus sign (`-0.0`),
+    /// which [`Number::json_text`] writes as `0.0`.
+    pub(crate) fn is_negative_zero(&self) -> bool {
+        self.is_zero() && self.is_negative_decimal()
     }
 
     /// The nearest binary64 to the value (a zero is unsigned), correctly

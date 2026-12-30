@@ -11,7 +11,7 @@ use super::{
     Change, ChangeKind, Compression, ErrorContext, Ledger, LedgerEntry, MigrateError, Migration,
     Need, OperationName, REPORT_VERSION, Suggestion,
 };
-use crate::binding::document::{Sink, Walk};
+use crate::binding::document::{Signed, Sink, Walk};
 use crate::engine::{Container, Engine};
 use crate::report::Diagnostic;
 use crate::value::Value;
@@ -231,8 +231,8 @@ fn change<S: Sink>(sink: &mut S, c: &Change) -> Result<(), S::Error> {
                 text(sink, "op", c.op.map(OperationName::as_str))?;
             }
             text(sink, "pointer", pointer)?;
-            value(sink, "from", c.from.as_ref())?;
-            value(sink, "to", c.to.as_ref())?;
+            content(sink, "from", c.from.as_ref())?;
+            content(sink, "to", c.to.as_ref())?;
         }
     }
     sink.end_object()
@@ -257,7 +257,7 @@ fn suggestion<S: Sink>(sink: &mut S, s: &Suggestion) -> Result<(), S::Error> {
         text(sink, "op", Some(o.op.as_str()))?;
         text(sink, "path", Some(&o.path))?;
         if o.value.is_some() {
-            value(sink, "value", o.value.as_ref())?;
+            content(sink, "value", o.value.as_ref())?;
         }
         if o.value_hint.is_some() {
             text(sink, "value_hint", o.value_hint.as_deref())?;
@@ -335,6 +335,16 @@ pub(crate) fn value<S: Sink>(
     sink.key(key)?;
     match value {
         Some(value) => value.walk(sink),
+        None => sink.null(),
+    }
+}
+
+/// [`value`], keeping the sign of `-0.0`: what a change states is what the
+/// record had and what the output has.
+fn content<S: Sink>(sink: &mut S, key: &str, value: Option<&Value>) -> Result<(), S::Error> {
+    sink.key(key)?;
+    match value {
+        Some(value) => Signed(value).walk(sink),
         None => sink.null(),
     }
 }
