@@ -8,24 +8,21 @@ genome data, credentials, or unrelated formatting in fixtures.
 
 ## Setup and checks
 
-See README for Python requirements and environment setup. From this checkout:
+This repository holds the Rust engine and its C, Python and WebAssembly
+bindings. From this checkout:
 
 ```bash
-poetry install
-poetry run pytest
-poetry run ruff check .
-poetry run isort . --check-only
-poetry run black . --check
-poetry run mypy -p bioheaders
+cargo fmt --all --check
+cargo clippy --workspace --exclude fair-bioheaders-tools-python --all-targets --locked -- -D warnings
+cargo test --workspace --exclude fair-bioheaders-tools-python --locked
 ```
 
-For changes to FASTA/GFA processing, also run the opt-in large-file memory test,
-which writes about 1 GB of temporary files: `FHR_MEMORY_TEST=1 poetry run pytest
--s -k memory` (set `FHR_MEMORY_TEST_MB` to change the 300 MB input size).
+The Python toolkit (`fair-bioheaders`, the `bioheaders` command) is developed in
+[FAIR-bioHeaders-Tools-Python](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python);
+open toolkit changes there.
 
-Changes to metadata must coordinate `fhr.json`, the LinkML model, the converter
-schema copies (`bioheaders/fhr_schema.json`, `fhr/fhr_schema.json`, and root
-`fhr_schema.json`), serializers, examples, and documentation. Add regression tests
+Changes to metadata must coordinate `fhr.json`, the LinkML model, the engine's
+schema bundle (`crates/fair-bioheaders-tools-bundles`), serializers, examples, and documentation. Add regression tests
 for changed behavior, including minimal metadata and relevant invalid cases.
 Document checksum semantics and migration rather than silently changing identity.
 Keep required metadata and runtime dependencies small.
@@ -57,9 +54,8 @@ maintainer approves the `pypi` environment.
 **Toolkit (`fair-bioheaders`, `fhr`).** Since 0.14.0 these are released from
 [FAIR-bioHeaders-Tools-Python](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python)
 by its own release workflow. `release.yml` here no longer builds or publishes
-them, and `v*` tags in this repository start no release. The version holders
-checked by `scripts/check_release_versions.py` remain until the Python cleanup
-(Tools#206).
+them, and `v*` tags in this repository start no release. The old copy
+of the toolkit was removed from this repository (Tools#266).
 
 ## License of contributions
 

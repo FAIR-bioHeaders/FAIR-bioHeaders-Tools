@@ -2,14 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The pinned FHGM contracts (Tools#214, W6 slice C): the engine's registry
-//! rows are the toolkit's own, every digest describes the bundled bytes, and
-//! every registered base is the engine's bundled release snapshot.
+//! The pinned FHGM contracts (Tools#214, W6 slice C): every digest in the
+//! engine's registry describes the bundled bytes, and every registered base is the engine's bundled release snapshot.
 
 use fair_bioheaders_tools_bundles::{FHGM_FILES, FHGM_REGISTRY, fhgm_file, schema};
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
-use std::path::Path;
 
 fn hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -73,34 +71,4 @@ fn native_row_is_the_published_contract() {
         "56c0a5a91e9e56c50c0919a375505c01f52bce5f1792841c40b87b1cd18e9336"
     );
     assert_eq!(registry["drafts"]["FHGM"]["status"], "draft");
-}
-
-/// The rows are the in-repository toolkit's (`bioheaders/schemas/bundled.json`)
-/// and the bytes are its `bioheaders/schemas` files, when the repository is
-/// present (a packaged crate has only its own copy). Under CI it must be.
-#[test]
-fn rows_and_bytes_are_the_toolkit_bundle() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let bundled = root.join("bioheaders/schemas/bundled.json");
-    let Ok(text) = std::fs::read_to_string(&bundled) else {
-        // Outside the repository (a packaged crate) there is nothing to
-        // compare; in CI the repository is always there.
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "{} is missing under CI",
-            bundled.display()
-        );
-        return;
-    };
-    let toolkit: Json = serde_json::from_str(&text).unwrap();
-    let registry = registry();
-    assert_eq!(
-        registry["modelContracts"]["FHGM"],
-        toolkit["modelContracts"]["FHGM"]
-    );
-    assert_eq!(registry["drafts"]["FHGM"], toolkit["drafts"]["FHGM"]);
-    for (file, bytes) in FHGM_FILES {
-        let theirs = std::fs::read(root.join("bioheaders").join(file)).unwrap();
-        assert_eq!(&theirs[..], *bytes, "{file}");
-    }
 }
