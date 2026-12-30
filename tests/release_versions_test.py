@@ -24,7 +24,6 @@ def release(tmp_path):
         "plugins/fair-bioheaders/.claude-plugin/plugin.json": json.dumps(
             {"version": "1.2.3"}
         ),
-        "CITATION.cff": "version: 1.2.3\ndate-released: 2026-11-19\n",
         "CHANGELOG.md": "## 1.2.3 (2026-11-19)\n",
         "README.md": "**1.2.3**, current toolkit\n",
     }
@@ -54,7 +53,6 @@ def test_coherent_release_passes(release):
         "compat/fhr/pyproject.toml",
         "bioheaders/__init__.py",
         "plugins/fair-bioheaders/.claude-plugin/plugin.json",
-        "CITATION.cff",
         "CHANGELOG.md",
         "README.md",
     ],
@@ -76,19 +74,13 @@ def test_wrong_tag_cannot_reuse_other_version(release):
 
 
 def test_missing_holder_fails_closed(release):
-    (release / "CITATION.cff").unlink()
+    (release / "CHANGELOG.md").unlink()
     assert invoke(release).returncode == 1
 
 
 def test_invalid_galaxy_suffix_fails(release):
     target = release / "galaxy/tools/fair_bioheaders/macros.xml"
     target.write_text(target.read_text().replace('SUFFIX@">0', 'SUFFIX@">-1'))
-    assert invoke(release).returncode == 1
-
-
-def test_citation_date_must_be_a_calendar_date(release):
-    target = release / "CITATION.cff"
-    target.write_text(target.read_text().replace("2026-11-19", "2026-02-30"))
     assert invoke(release).returncode == 1
 
 
@@ -105,14 +97,5 @@ def test_galaxy_tool_version_is_not_a_package_holder(release):
     target = release / "galaxy/tools/fair_bioheaders/macros.xml"
     target.write_text(
         target.read_text().replace('TOOL_VERSION@">1.2.3', 'TOOL_VERSION@">1.3.0')
-    )
-    assert invoke(release).returncode == 0
-
-
-@pytest.mark.parametrize("quote", ["'", '"'])
-def test_quoted_citation_dates_are_allowed(release, quote):
-    target = release / "CITATION.cff"
-    target.write_text(
-        target.read_text().replace("2026-11-19", quote + "2026-11-19" + quote)
     )
     assert invoke(release).returncode == 0

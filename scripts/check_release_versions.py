@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Check release metadata before tagging (Python 3.11 or newer)."""
+"""Check the retained toolkit metadata (Python 3.11+).
+
+CITATION.cff follows the engine: release/engine_release.py checks it.
+"""
 
 import argparse
 import ast
-import datetime
 import json
 import re
 import sys
@@ -54,20 +56,6 @@ def check(root: Path, tag: str | None = None) -> list[str]:
     )
     if plugin["version"] != version:
         problems.append("plugin version must match package")
-    citation = (root / "CITATION.cff").read_text()
-    versions = re.findall(r"^version: *['\"]?([^'\"\s]+)", citation, re.M)
-    if versions != [version]:
-        problems.append("CITATION.cff version must match package")
-    dates = re.findall(
-        r"^date-released: *(['\"]?)(\d{4}-\d{2}-\d{2})\1 *$", citation, re.M
-    )
-    if len(dates) != 1:
-        problems.append("CITATION.cff requires one explicit release date")
-    else:
-        try:
-            datetime.date.fromisoformat(dates[0][1])
-        except ValueError:
-            problems.append("CITATION.cff release date is not a calendar date")
     readme = re.search(
         r"^\*\*([0-9]+\.[0-9]+\.[0-9]+)\*\*", (root / "README.md").read_text(), re.M
     )
@@ -85,7 +73,7 @@ def main() -> int:
     parser.add_argument(
         "--root", type=Path, default=Path(__file__).resolve().parents[1]
     )
-    parser.add_argument("--tag", help="also require this exact vX.Y.Z tag")
+    parser.add_argument("--tag", help="also require this exact toolkit vX.Y.Z tag")
     args = parser.parse_args()
     try:
         problems = check(args.root, args.tag)
@@ -100,9 +88,7 @@ def main() -> int:
     if problems:
         print("release versions: " + "; ".join(problems), file=sys.stderr)
         return 1
-    print(
-        "release versions: package, code, compatibility, Galaxy, plugin, citation and changelog agree"
-    )
+    print("release versions: toolkit metadata checks passed")
     return 0
 
 

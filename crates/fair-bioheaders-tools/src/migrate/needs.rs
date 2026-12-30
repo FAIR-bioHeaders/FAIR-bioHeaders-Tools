@@ -9,6 +9,7 @@
 
 use super::pointer::{self, Pointer};
 use super::{Need, NeedReason, OperationName, SuggestedOperation, Suggestion};
+use crate::binding::document::{self, Signed, Sink, text};
 use crate::diagnostics::Code;
 use crate::engine::Engine;
 use crate::report::Diagnostic;
@@ -416,7 +417,11 @@ fn numbers(value: &Value, path: &mut String, out: &mut Vec<Raw>) {
                     Some(w) => format!(
                         "the decimal {} would be written as {} (binary64), which is another number",
                         n.lexeme(),
-                        w.canonical()
+                        if w.is_negative_zero() {
+                            "-0.0".to_owned()
+                        } else {
+                            w.canonical()
+                        }
                     ),
                     None => format!(
                         "the decimal {} is outside binary64 and cannot be written",
@@ -675,8 +680,30 @@ fn shell(text: &str) -> String {
     }
 }
 
-fn compact_json(value: &Value) -> String {
-    value.to_json().to_string()
+/// The operations of one alternative as a `--patch` document, each value as
+/// the report states it (a decimal `-0.0` keeps its sign).
+struct Patch<'a>(NeedReason, &'a [SuggestedOperation]);
+
+impl document::Walk for Patch<'_> {
+    fn walk<S: Sink>(&self, sink: &mut S) -> Result<(), S::Error> {
+        sink.begin_array()?;
+        for o in self.1 {
+            sink.begin_object()?;
+            sink.key("op")?;
+            sink.string(o.op.as_str())?;
+            sink.key("path")?;
+            sink.string(&o.path)?;
+            if o.op != OperationName::Remove {
+                sink.key("value")?;
+                match &o.value {
+                    Some(value) => document::Walk::walk(&Signed(value), sink)?,
+                    None => sink.string(placeholder(self.0))?,
+                }
+            }
+            sink.end_object()?;
+        }
+        sink.end_array()
+    }
 }
 
 /// The `bioheaders migrate` options of one alternative (M6.4, M7 `cli`).
@@ -689,26 +716,9 @@ fn cli(reason: NeedReason, suggestion: &Suggestion) -> String {
         .iter()
         .any(|o| o.op != OperationName::Remove && o.path.contains('='))
     {
-        let operations: Vec<serde_json::Value> = suggestion
-            .operations
-            .iter()
-            .map(|o| {
-                let mut m = serde_json::Map::new();
-                m.insert("op".into(), o.op.as_str().into());
-                m.insert("path".into(), o.path.clone().into());
-                if o.op != OperationName::Remove {
-                    let value = o.value.as_ref().map_or_else(
-                        || serde_json::Value::String(placeholder(reason).to_owned()),
-                        Value::to_json,
-                    );
-                    m.insert("value".into(), value);
-                }
-                serde_json::Value::Object(m)
-            })
-            .collect();
         return format!(
             "--patch FILE (FILE holding {}: --set cannot name a pointer that holds \"=\")",
-            serde_json::Value::Array(operations)
+            text(&Patch(reason, &suggestion.operations))
         );
     }
     let parts: Vec<String> = suggestion
@@ -720,7 +730,7 @@ fn cli(reason: NeedReason, suggestion: &Suggestion) -> String {
             match (o.op, &o.value, &o.value_hint) {
                 (OperationName::Remove, _, _) => format!("--remove {path}"),
                 (_, Some(Value::String(s)), _) if !append => format!("--set {path}={}", shell(s)),
-                (_, Some(v), _) => format!("--set-json {path}={}", shell(&compact_json(v))),
+                (_, Some(v), _) => format!("--set-json {path}={}", shell(&text(&Signed(v)))),
                 (_, None, _) if reason == NeedReason::EmptyAuthorList => {
                     format!("--set-json {path}='{{\"name\":\"<author name>\"}}'")
                 }
@@ -869,5 +879,51 @@ mod tests {
         // `--remove` takes the whole argument: an `=` is fine there.
         let s = suggestion(OperationName::Remove, "/x-a=b", None);
         assert_eq!(cli(NeedReason::ValueForm, &s), "--remove /x-a=b");
+    }
+
+    /// `-1e-400` is written `-0.0`: its message and suggested value agree.
+    #[test]
+    fn a_negative_number_that_underflows_is_said_to_be_written_as_negative_zero() {
+        for (lexeme, written) in [("-1e-400", "-0.0"), ("1e-400", "0")] {
+            let value = Value::Number(Number::parse_decimal(lexeme).unwrap());
+            let mut out = Vec::new();
+            numbers(&value, &mut "/x-n".to_owned(), &mut out);
+            assert_eq!(out.len(), 1);
+            assert!(
+                out[0].message.contains(&format!(
+                    "{lexeme} would be written as {written} (binary64)"
+                )),
+                "{}",
+                out[0].message
+            );
+            let s = suggestion(OperationName::Replace, "/x-n", out[0].facts.value.clone());
+            let sign = if written == "0" { "" } else { "-" };
+            assert_eq!(cli(out[0].reason, &s), format!("--set-json /x-n={sign}0.0"));
+        }
+    }
+
+    /// A suggested command states a decimal `-0.0` as the report and the
+    /// output do, however deep it is, in both forms.
+    #[test]
+    fn a_suggested_command_keeps_the_sign_of_a_negative_zero() {
+        let number = |lexeme: &str| Value::Number(Number::parse_decimal(lexeme).unwrap());
+        let zeros = || {
+            Some(Value::Object(vec![(
+                "n".into(),
+                Value::Array(vec![number("-0.0"), number("0.0"), number("-0.00e5")]),
+            )]))
+        };
+        let s = suggestion(OperationName::Replace, "/x-n", zeros());
+        assert_eq!(
+            cli(NeedReason::ValueForm, &s),
+            r#"--set-json /x-n='{"n":[-0.0,0.0,-0.0]}'"#
+        );
+        let s = suggestion(OperationName::Replace, "/x-a=b", zeros());
+        assert_eq!(
+            cli(NeedReason::ValueForm, &s),
+            "--patch FILE (FILE holding \
+             [{\"op\":\"replace\",\"path\":\"/x-a=b\",\"value\":{\"n\":[-0.0,0.0,-0.0]}}]: \
+             --set cannot name a pointer that holds \"=\")"
+        );
     }
 }

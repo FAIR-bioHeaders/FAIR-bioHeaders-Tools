@@ -61,6 +61,11 @@ def make_root(tmp_path, version="0.1.0", bundles=None, changelog=True, wasm=None
     data = tmp_path / "crates" / "fair-bioheaders-tools-bundles" / "data"
     data.mkdir(parents=True)
     (data / "bundle.json").write_text(json.dumps({"releases": {}, "files": {}}))
+    (tmp_path / "CITATION.cff").write_text(
+        "title: FAIR-bioHeaders Tools\ndoi: 10.5281/zenodo.6762547\n"
+        "preferred-citation:\n  title: A paper\n  doi: 10.1093/bib/bbae122\n"
+        f"version: core-v{version}\ndate-released: 2026-11-19\n"
+    )
     if changelog:
         (tmp_path / "crates" / "CHANGELOG.md").write_text(
             "# Core\n\n## 0.2.0\n\nLater.\n\n## 0.1.0\n\nFirst release.\n- item\n\n## 0.0.9\n\nOld.\n"
@@ -243,6 +248,69 @@ def test_preflight_refuses_missing_changelog_entry(tmp_path):
     (root / "crates" / "CHANGELOG.md").write_text("# Core\n\n## 0.0.9\n\nOld.\n")
     with pytest.raises(er.CheckError, match="no '## 0.1.0' entry"):
         er.preflight("core-v0.1.0", root)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("version: core-v0.1.0", "version: 0.1.0", "version must be core-v0.1.0"),
+        ("version: core-v0.1.0", "version: v0.1.0", "version must be"),
+        ("version: core-v0.1.0", "version: core-v0.0.9", "version must be"),
+        ("version: core-v0.1.0", "version: core-v0.1.0\nversion: 1", "version must"),
+        ("version: core-v0.1.0\n", "", "version must be"),
+        ("zenodo.6762547", "zenodo.24576019", "doi must be"),
+        ("zenodo.6762547", "zenodo.6762547#literal", "doi must be"),
+        ("zenodo.6762547", "zenodo.6762547 extra # comment", "doi must be"),
+        ("title: FAIR-bioHeaders Tools", "title: FHR File Converter", "title must"),
+        ("2026-11-19", "2026-02-30", "date-released must be"),
+        ("2026-11-19", "20261119", "date-released must be"),
+        ("date-released: 2026-11-19\n", "", "date-released must be"),
+    ],
+)
+def test_preflight_refuses_a_stale_citation(tmp_path, old, new, message):
+    root = make_root(tmp_path)
+    path = root / "CITATION.cff"
+    text = path.read_text()
+    assert old in text
+    path.write_text(text.replace(old, new, 1))
+    with pytest.raises(er.CheckError, match=message):
+        er.preflight("core-v0.1.0", root)
+
+
+def test_preflight_refuses_a_missing_citation(tmp_path):
+    root = make_root(tmp_path)
+    (root / "CITATION.cff").unlink()
+    with pytest.raises(er.CheckError, match="cannot read CITATION.cff"):
+        er.preflight("core-v0.1.0", root)
+
+
+@pytest.mark.parametrize("quote", ["", "'", '"'])
+def test_citation_accepts_quotes_and_trailing_comments(tmp_path, quote):
+    root = make_root(tmp_path)
+    path = root / "CITATION.cff"
+    text = path.read_text()
+    for value in ("FAIR-bioHeaders Tools", "core-v0.1.0", "2026-11-19"):
+        text = text.replace(value, f"{quote}{value}{quote}  # release metadata")
+    path.write_text(text)
+    er.preflight("core-v0.1.0", root)
+
+
+def test_citation_date_is_the_changelog_date(tmp_path):
+    root = make_root(tmp_path)
+    path = root / "crates" / "CHANGELOG.md"
+    path.write_text(path.read_text().replace("## 0.1.0", "## 0.1.0 — 2026-11-19"))
+    er.preflight("core-v0.1.0", root)
+    path.write_text(path.read_text().replace("2026-11-19", "2026-11-20"))
+    with pytest.raises(er.CheckError, match="differs from"):
+        er.preflight("core-v0.1.0", root)
+    # A date in the entry's text is not the heading's.
+    path.write_text("# Core\n\n## 0.1.0\n2020-01-01 was long ago.\n")
+    er.preflight("core-v0.1.0", root)
+
+
+def test_repository_citation_names_the_workspace_version():
+    """A release pull request that forgets CITATION.cff fails here."""
+    er.citation(er.workspace_versions()[0])
 
 
 def write_workflow(root, *lines):

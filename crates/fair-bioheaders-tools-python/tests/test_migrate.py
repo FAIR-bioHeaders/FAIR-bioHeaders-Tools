@@ -260,13 +260,14 @@ def test_report_json_is_the_engine_text(engine, parent, tmp_path):
     assert tiny["changes"][0]["to"] == 0.0
     exact = json.loads(tiny.report_json, parse_float=Decimal)
     assert exact["changes"][0]["to"] == Decimal("1e-400")
-    # A negative zero: the output keeps it, the engine's document gives 0.0
-    # (both forms), the dict too.
+    # A negative zero keeps its sign in the output, the document and the dict
+    # (`== 0.0` holds for either sign, so compare the text).
     zero = engine.migrate(
         text, "metadata-json", '[{"op": "add", "path": "/x-zero", "value": -0.0}]'
     )
     assert b'"x-zero": -0.0' in zero["output"]
-    assert json.loads(zero.report_json)["changes"][0]["to"] == 0.0
+    assert repr(json.loads(zero.report_json)["changes"][0]["to"]) == "-0.0"
+    assert repr(zero["changes"][0]["to"]) == "-0.0"
     source = tmp_path / "genome.fa"
     source.write_bytes(parent)
     with engine.migrate_path(source, tmp_path / "out.fa") as result:

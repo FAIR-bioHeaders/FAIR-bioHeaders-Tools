@@ -2096,8 +2096,8 @@ class MigrateResult(dict):
     representable reads as its nearest float, and ``1e-400`` as ``0.0``)
     unless the engine has ``exact_decimals=True``. ``report_json`` keeps
     the engine's digits: write it for a report file (the CLI's ``--report
-    FILE``). A negative zero is ``0.0`` in both: the engine's document
-    gives it so, though the migrated output keeps ``-0.0``.
+    FILE``). A negative zero in ``changes`` or in a suggestion is ``-0.0``
+    in both, as in the migrated output.
 
     ``report_json`` is an attribute of this object only: ``result.copy()``,
     ``dict(result)`` and other copies are plain dicts without it."""
