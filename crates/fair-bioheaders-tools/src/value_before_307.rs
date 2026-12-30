@@ -10,8 +10,6 @@
 //! and `NumberKind` from the current module, and `int_text` (the old
 //! serializer's `str(int)`).
 
-#![allow(dead_code)]
-
 use super::{NumberKind, PY_INT_MAX_STR_DIGITS};
 use num_bigint::{BigInt, Sign};
 use num_traits::{ToPrimitive, Zero};

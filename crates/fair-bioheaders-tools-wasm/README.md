@@ -264,7 +264,8 @@ moved the SeqCol collection onto its own engine limit,
   `engine.migrateStream(opts)` (`hash`, `endHash`, `pieces`/`write`,
   `finish`, `free`), `engine.migrateChunks(() => chunks, onOutput, opts)`,
   `engine.ledgerMerge(ledger, entry)` and, on Node, `engine.migrateFile(
-  input, output, opts)`, `checkPaths` and `AtomicOutput`; Java
+  input, output, opts)`, `checkPaths` and `AtomicOutput` (paths are strings,
+  `Buffer`s or `file:` URLs); Java
   `FhEngine.migrate(container, data, optionsJson)`,
   `FhEngine.migrateStream(container, optionsJson)` (`FhMigrateStream`),
   `FhEngine.migrate(container, () -> in, out, optionsJson, chunkSize)`,
@@ -738,6 +739,9 @@ notice (`vendor/README.md`).
    - `FH_WASM_FAULT_MODULE` points at a `--features fault-injection` build, for
      the trap test; `FH_WASM_NATIVE_RECEIPT` makes the per-call counts match
      the native receipt.
+   - `test/file-safety.test.mjs`: the Node host against the engine's shared
+     file-safety cases (specs/021 contracts/host-file-safety.md);
+     `FileSafetyTest.java` is the JVM's;
    - `test/migrate-atomic.test.mjs`: the host's own same-file checks and
      atomic write (M10.6: a read-only directory, a failure before the
      rename, no stray temporary file); `MigrateAtomicTest.java` is the JVM's.

@@ -155,7 +155,6 @@ enum Transport {
 pub(crate) struct StripPump<W> {
     /// The engine (an `Arc` clone), so a [`Stripper`] can own its pump.
     engine: Engine,
-    #[allow(dead_code)] // recorded for diagnostics of the resolved container
     container: Container,
     transport: Transport,
     detect: Option<Vec<u8>>,

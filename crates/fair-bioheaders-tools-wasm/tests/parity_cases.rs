@@ -564,7 +564,6 @@ impl Cases {
 
     /// Combine, as the host calls it; returns the native result (rc, JSON,
     /// output) for the caller's checks.
-    #[allow(clippy::too_many_arguments)]
     fn combine(
         &mut self,
         id: &str,

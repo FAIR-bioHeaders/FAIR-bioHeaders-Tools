@@ -2,7 +2,7 @@
 
 The FAIR-bioHeaders read/validate/verify engine (Rust) for Python: header
 framing, exact SHA-512/256 checksum coverage, portable YAML/JSON metadata with
-exact numbers, strict gzip/BGZF input, record-aware schema selection (V1-V7)
+exact numbers, strict gzip/BGZF input, record-aware schema selection (V1-V8)
 over digest-pinned bundles, JSON Schema 2020-12 validation and family
 predicates for FASTA, GFA, FHP-FASTA and FHGFF3 files and YAML/JSON metadata.
 
@@ -63,9 +63,12 @@ payload is always plain; compressing the output is the caller's choice:
 
 ```python
 result = engine.strip("genome.fhr.fasta.gz", output="genome.fasta")
-if not result.stripped:          # a late header line (R10), a BOM (R7), ...
+if not result.stripped:          # rejected: a late header line (R10), a BOM (R7), ...
     print(result.diagnostic.code, result.written_bytes)
 ```
+
+`stripped` says that the call succeeded, also for input without a header;
+`header_lines > 0` says that there was one.
 
 Stripping bytes in memory, memory that runs out holding the payload raises
 `MemoryError` (a condition of the machine, not a verdict about the input),
@@ -75,11 +78,12 @@ An `output` path is all-or-nothing: the payload goes to a temporary file
 beside it that replaces it only on success, so a rejection (`written_bytes`
 0) or failure leaves no partial or stray file and an existing output
 untouched. This needs write access to the output's directory; the output
-keeps its permissions but not its owner, and other hard links to it keep the
-old content. A symbolic-link output (even a dangling one) is followed and its
+keeps its permissions (not set-user-ID, set-group-ID or sticky) but not its
+owner, and other hard links to it keep the old content. A symbolic-link output (even a dangling one) is followed and its
 target written. Written in place, and not all-or-nothing: a non-regular
-output (`/dev/null`, or a FIFO, which blocks until a reader opens it) and an
-existing output whose directory is not writable. An output that is the input
+output (`/dev/null`, or a FIFO, which blocks until a reader opens it), a
+descriptor path (`/dev/stdout`, `/dev/fd/N`) and an existing output whose
+directory is not writable. An output that is the input
 itself (same path, hard or symbolic link) or a directory input raises
 `ValueError`. Streaming into a writable
 file object instead keeps the bytes written before a late rejection
@@ -290,8 +294,8 @@ with engine.migrate_path("genome.fa.gz", "genome.v1.fa", label="genome.v1.fa",
   safe route for a file. `source` names the ledger in messages.
 - `migrate_check_paths(input, output=None, report=None, ledgers=(),
   patch=None, *, engine=None)` refuses named paths that are the same file
-  (`same-file`: by device and inode on Unix; on Windows by canonical path,
-  so a hard link to the input is not caught there, an open gap of M13.1;
+  (`same-file`: by device and inode on Unix, by volume serial number and
+  file index on Windows, so a hard link to the input is caught on both;
   for new names by NFC and case folding) and report or ledger targets that
   are not regular files or new paths (`bad-options`). Call it before
   anything else and again before each later commit; `migrate_path` calls it

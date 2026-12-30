@@ -7,6 +7,12 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+### File safety on every host (specs/021)
+
+The engine, the JavaScript and Java hosts and the Python wrapper follow one
+written contract, `specs/021-shared-binding-layer/contracts/host-file-safety.md`,
+and run one set of cases in CI.
+
 - **`migrate` file to file: four fixes** (specs/021 PR-15), in the engine, the C
   ABI and Python:
   - an input that is not a regular file is `bad-options` before it is opened;
@@ -29,6 +35,95 @@ are released together from `core-vX.Y.Z` tags; see
     (F16);
   - the output's directory is synced after the rename, where the system allows
     it, and strip syncs an output it had to write in place, as combine does.
+- **Java: `migrateFile`, `FhMigratePaths` and `FhAtomicOutput` follow the
+  engine's file rules** (specs/021 PR-19), checked with the engine's shared
+  cases:
+  - an input replaced between the check and its opening is `same-file` (it was
+    `bad-options`, F12); replaced later, the result is `refused` with
+    `MIGRATE.input-changed` (it went unnoticed);
+  - on Windows the output is compared with the input again at the commit (F5),
+    and the directories of new paths by the system, not by name (FS-10);
+  - `/dev/stdout` and other descriptor paths, and a name the JVM cannot decode
+    exactly, are `bad-options` as an output, report or ledger;
+  - an output that is a link to a name with a separator at its end (`new.fa/`)
+    is code 6 for `FhAtomicOutput` too (it was `bad-options`);
+  - a path through a file (`in.fa/x`) is a new path for `check`, as for the
+    engine; writing there is still code 6;
+  - paths in a directory that does not exist are compared as written (F6);
+  - the temporary file's name is lower case and holds at most 64 characters and
+    128 bytes of the output's, in at most 16 attempts (F7);
+  - an output behind 40 symbolic links in a row works;
+  - after a write to an `FhAtomicOutput` that failed, a commit is code 5; it put
+    the incomplete file in place;
+  - messages number ledgers from 1, as the engine's do.
+- **Node on Windows: files are compared correctly with libuv 1.49 and 1.50** (Node
+  22.12 to 22.16, 23.1 and later, 24.0 and 24.1; specs/021 PR-21). On a Windows
+  that has the new `stat` (11 24H2, Server 2025) those read the device number of
+  a path from the wrong field:
+  - `migrateFile` refused its input as `same-file`, because it differed from
+    itself once opened;
+  - `checkPaths` could miss that an output is a symbolic link to the input.
+
+  The file index alone decides there, so two files on different volumes that
+  have one index are refused.
+- The hosts' shared file-safety cases run on Windows in CI, under Node and Java
+  (specs/021 PR-21).
+- **Python: the outputs `strip` and `combine` write from bytes, buffers and file
+  objects follow the engine's file rules** (specs/021 PR-20), checked with the
+  engine's shared cases; outputs from paths are the engine's own (PR-16):
+  - an output that replaces a file no longer inherits its set-user-ID,
+    set-group-ID or sticky bit (F1);
+  - a new output has the permissions the umask gives, as from a path; it was
+    always `0600`;
+  - `new.fa/` is an error; it created `new.fa`;
+  - the temporary file is `.NAME.fhstrip-XXXXXX`, 16 names are tried (F7), and
+    an error names the output, not the temporary file;
+  - the output is synced before the rename, and its directory after it;
+  - `/dev/fd/N` with a number no descriptor can have is an ordinary path; 5,000
+    digits raised a `ValueError` about integer strings (D5);
+  - path objects whose `__fspath__` is `bytes` work for the inputs and the
+    output; they raised `TypeError` (F8).
+- **Python documentation** (#395): `StripResult.stripped` also holds for input
+  without a header, the module overview covers rule V8 and the profiles, and
+  `Engine.strip` is described by kind of input and output.
+- **JS: `migrateFile`, `checkPaths` and `AtomicOutput` follow the engine's file
+  rules** (specs/021 PR-18), checked with the engine's shared cases:
+  - an output that ends in a separator, or is a link to such a name, is
+    `FhError` 6. `migrateFile("in.fa", "in.fa/")` replaced its input;
+  - paths may be `Buffer`s or `file:` URLs, taken as they are at the call; a
+    name that is not UTF-8 works as a `Buffer`. A string with an unpaired
+    surrogate is `bad-options`. The `temporary` of an `AtomicOutput` is a
+    `Buffer` when its name is not UTF-8;
+  - an input replaced between the check and its opening is `same-file` (it was
+    `bad-options`, F12); replaced later, the result is `refused` with
+    `MIGRATE.input-changed` (it went unnoticed);
+  - `/dev/stdout` and other descriptor paths are `bad-options` as an output,
+    report or ledger; a redirected file was replaced;
+  - paths in a directory that does not exist are compared as written (F6);
+  - the temporary file's name is lower case and holds at most 64 characters and
+    128 bytes of the output's, in at most 16 attempts (F7);
+  - an output behind 40 symbolic links in a row works;
+  - after a write to an `AtomicOutput` that failed, a commit is `FhError` 5; it
+    put the incomplete file in place;
+  - on Windows a read-only output is kept (`FhError` 6), and its attribute is
+    not copied to a new file;
+  - messages number ledgers from 1, as the engine's do.
+- **An output that ends in a separator is refused before anything is written**
+  (specs/021 PR-18), by `migrate`, strip and combine. It is an I/O error,
+  as on Unix before, where the system's rename at the end refused it.
+  `check_paths` now refuses such an output, report or ledger too.
+- **Windows: a hard link to the input is the same file** (specs/021 PR-17), in
+  the path checks of `migrate`, strip and combine: files are compared by volume
+  serial number and file index, no longer by path (F4). `migrate` also checks
+  there that the input it opened is the file it checked, and strip and combine
+  no longer take two distinct files for one (F10). The input stays open until
+  the `PathMigration` is committed or dropped. Windows builds
+  gain `same-file`, `winapi-util` and `windows-sys`; other builds do not.
+### One shared layer behind the C, Python and Wasm bindings (specs/021)
+
+Reading options, writing documents, mapping errors and planning memory are each
+done once, for all three.
+
 - **Python: an engine error's message names its kind**, as the C ABI's and the
   Wasm module's do (specs/021 PR-13): `invalid argument: limit header_bytes
   must be positive` was `limit header_bytes must be positive`. So do
@@ -95,7 +190,7 @@ are released together from `core-vX.Y.Z` tags; see
 - **The Wasm module reads its engine options with the engine's own reader**
   (specs/021 PR-09). A key given twice, which 0.10.0 accepted and kept the
   last of, is now `FH_E_INVALID_ARGUMENT`, as every other options document
-  already refused it. So is a text over the default `metadata_bytes` or
+  already refused it (F3). So is a text over the default `metadata_bytes` or
   `yaml_nodes` (more than 19,998 draft lanes), and a number written as
   `{"$serde_json::private::Number": "1000"}`, which was read by accident. An
   unknown profile or lane over `scalar_bytes` (1 MiB) was `FH_E_INCOMPATIBLE`
@@ -138,6 +233,12 @@ are released together from `core-vX.Y.Z` tags; see
   12 ms. Many values under a very long key were as slow. The results, the
   errors and their lines are the same.
 
+### Specification v1.0.0 and `migrate` (specs/020), and the rest
+
+- A `migrate` report keeps the sign of a decimal negative zero (`-0.0`) in
+  `changes[].from`, `changes[].to` and a suggestion's `value`, as the migrated
+  record does; it said `0.0` (Specification#330). Other reports' `metadata`
+  still gives the exact value, `0.0`, in the C and Wasm interfaces.
 - **CI: the ABI 0.8 change completed the three-PR sequence.** #385 set
   `TOOLKIT_ABI_TRANSITION: '0.8'`. It is now cleared, and the toolkit jobs
   run Tools-Python at `ce1f609`: main after its #57, with `REQUIRED_ABI`

@@ -37,6 +37,10 @@ dangling one (it names the file a write creates), up to 40 links in a row; a 41s
 ("too many levels of symbolic links"). A relative link target is resolved against the link's
 directory by the kernel. The link itself is kept: the file it names is replaced.
 
+A written role's path that ends in a separator names a directory. When no directory is there, the call
+fails and nothing is written: a host never drops the separator and writes the file before it. (A Java
+`Path` has none: `Path.of("in.fa/")` is `in.fa`, and is checked as that.)
+
 ## FS-2 Same-file check
 
 Every pair of named paths is compared:
@@ -110,7 +114,7 @@ state error (code 5).
 
 After opening the input, the identity of the open handle is compared with the identity FS-2 saw.
 A difference is `same-file` ("changed identity between the path check and its opening"; the
-engine's class, `crates/fair-bioheaders-tools/src/migrate/file.rs:1678-1687`). After pass 1, if
+engine's class, `Engine::migrate_path` in `crates/fair-bioheaders-tools/src/migrate/file.rs`). After pass 1, if
 the input path now names another file, the migration's status is the input-changed status, not an error (M12). Before the
 commit the output must not now be the opened input (`same-file`). Cases pin the three moments
 with the hooks `replace-input-after-check` (`same-file`), `replace-input-between-passes`
@@ -136,10 +140,18 @@ exactly refuses it with `bad-options` and never compares a lossy decoding.
 ## FS-10 Windows
 
 Identity by volume serial number and file index (engine via the `same-file` crate, `cfg(windows)`
-only; Java via `Files.isSameFile`; Node via `bigint` `stat` `dev`/`ino`). Paths longer than 260
-characters, UNC paths and paths on other volumes follow FS-2 unchanged. The rename is
-`MoveFileEx` with replace; another process holding the target open without delete sharing makes it
-an I/O error and keeps the target.
+only; Java via `Files.isSameFile`; Node via `bigint` `stat` `dev`/`ino`). Where Node's `stat` gives
+a wrong or no volume number (libuv 1.49 and 1.50, or 0), the file index alone decides (PR-21): two
+files on different volumes with one index are then `same-file`, such as two new files of one name in
+the roots of two drives (every NTFS root has the same index). Paths longer than 260 characters, UNC
+paths and paths on other volumes follow FS-2 unchanged. The rename is `MoveFileEx` with replace;
+another process holding the target open without delete sharing makes it an I/O error and keeps the
+target.
+
+An index is valid only while the file is open, so between `migrate_path` and its commit the engine
+keeps the input open on Windows; nothing can be renamed over it until then. A file that cannot be
+opened is compared by canonical path. A volume that gives distinct files one index (some network
+and cloud drives) makes them `same-file`: a refusal, never an overwrite.
 
 ## FS-11 What stays racy
 
@@ -157,9 +169,9 @@ Per platform:
   same device and inode; without one (Windows) a replacement with the same size, modification
   time and creation time stays undetected. Both windows are stated in the Java host's
   documentation.
-- Python wrapper (`replace-or-in-place`): its same-file check is by path (`os.path.samefile`,
-  `__init__.py:905`), so what stays open is the window between that check and `os.replace`
-  (`__init__.py:964`).
+- Python wrapper (`replace-or-in-place`): its same-file check is by path (`_same_file`,
+  `os.path.samefile`), so what stays open is the window between that check and `os.replace`
+  (`_replace`).
 
 ## FS-12 Conformance
 
@@ -185,16 +197,17 @@ every applicable case with it; each asserts that it ran its whole half.
   (line 1258, "NAME the target's file name") gains the cut.
 - FS-5 attempts: `temporary_beside` retries without bound (`strip.rs:1355-1365`); the JS and Java
   hosts retry 100 times; all move to 16.
-- FS-10 Windows identity: `crates/fair-bioheaders-tools/src/migrate/paths.rs:94-133` and
-  `strip.rs:1318-1330` (F4, F10).
+- FS-10 Windows identity: done in PR-17 (`Identity` and `same_file` in
+  `crates/fair-bioheaders-tools/src/fsafe.rs`; F4, F10).
 
 ## Host changes this contract requires
 
-- JS (`crates/fair-bioheaders-tools-wasm/js/index.js`): FS-2 rule 3 (lines 2000, 2007); FS-5
+- JS (`crates/fair-bioheaders-tools-wasm/js/index.js`), done in PR-18 (the lines are those before
+  it): FS-2 rule 3 (lines 2000, 2007); FS-5
   alphabet, attempts and NAME length (lines 2149-2159: mixed case, 100 attempts, and the whole
   target name, so the F13 length limit applies here too); FS-7 class for a replaced input
   (today `bad-options`, lines 1367-1369); FS-9.
-- Java (files under
+- Java, done in PR-19 (the lines are those before it; files under
   `crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/`): FS-2
   rule 3 (`FhMigratePaths.java:123, 130`); FS-5 alphabet, attempts and NAME length
   (`FhAtomicOutput.java:71-82`, the same three gaps as JS); FS-7 class
@@ -202,6 +215,7 @@ every applicable case with it; each asserts that it ran its whole half.
   parent identity on Windows (`FhMigratePaths.java:100`, `toRealPath` when there is no file key:
   a canonical path, not FS-10's identity); FS-9
   (`FhMigratePaths.java:103`, where `fold(file.toString())` decodes the name).
-- Python wrapper (`crates/fair-bioheaders-tools-python/python/fair_bioheaders_tools/__init__.py`):
+- Python wrapper (`crates/fair-bioheaders-tools-python/python/fair_bioheaders_tools/__init__.py`),
+  done in PR-20 (the lines are those before it):
   FS-5 mode bits (line 963), FS-3 descriptor numbers (lines 885-898, D5, F8), FS-5 temporary
   name (`tempfile.mkstemp`'s `.NAME.XXXXXXXX.fhstrip.tmp` today, lines 949-951).

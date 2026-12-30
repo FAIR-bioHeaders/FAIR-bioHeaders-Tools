@@ -620,6 +620,43 @@ fn metadata_json_is_rewritten_only() {
     assert_eq!(m.output_bytes, output.len() as u64);
 }
 
+/// Specification#330: a change states `-0.0` with its sign, as the source
+/// and the output have it, in every form a record is written in.
+#[test]
+fn a_change_keeps_the_sign_of_a_negative_zero() {
+    let engine = engine();
+    let mut record = fhr21();
+    set(&mut record, "/checksum", s(PLACEHOLDER));
+    set(&mut record, "/x-old", s("OLD"));
+    let old = "[-0.0, 0.0, -0]";
+    let json = record.to_json().to_string().replace(r#""OLD""#, old);
+    let yaml = format!("{}x-old: {old}\n", {
+        let mut record = record.clone();
+        let Value::Object(items) = &mut record else {
+            panic!("an object")
+        };
+        items.retain(|(key, _)| key != "x-old");
+        crate::serialize::yaml(&record).unwrap()
+    });
+    let options = with_ops(
+        r#"[{"op":"replace","path":"/x-old","value":{"n":[-0.0, 0.0, -0.00e5, -0, -1.50]}}]"#,
+    );
+    for (container, text) in [
+        (Container::MetadataJson, json),
+        (Container::MetadataYaml, yaml),
+    ] {
+        let m = migrate(&engine, container, text.as_bytes(), &options);
+        let document = m.to_json(&engine);
+        assert_eq!(document, m.to_json_value(&engine).to_string());
+        assert!(
+            document.contains(r#""from":[-0.0,0.0,0],"to":{"n":[-0.0,0.0,-0.0,0,-1.5]}"#),
+            "{document}"
+        );
+        let output = String::from_utf8(m.output.unwrap()).unwrap();
+        assert_eq!(output.matches("-0.0").count(), 2, "{output}");
+    }
+}
+
 // ---- check_only ----
 
 #[test]
@@ -2161,7 +2198,7 @@ fn the_output_budget_applies_after_the_first_pass_too() {
     assert_eq!(m.output_bytes, output_bytes);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn an_input_replaced_by_a_rename_between_the_passes_is_input_changed() {
     let engine = engine();
@@ -2185,7 +2222,7 @@ fn an_input_replaced_by_a_rename_between_the_passes_is_input_changed() {
     assert!(!dir.join("out.fa").exists() && strays(&dir).is_empty());
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn an_output_that_becomes_the_input_is_same_file() {
     let engine = engine();
@@ -2194,6 +2231,10 @@ fn an_output_that_becomes_the_input_is_same_file() {
     let original = fasta_of(&fhr21());
     std::fs::write(&input, &original).unwrap();
     let out = dir.join("out.fa");
+    if !super::file::tests_hook::symlink(&input, &out) {
+        return;
+    }
+    std::fs::remove_file(&out).unwrap();
     let mut paths = MigratePaths::new(&input);
     paths.output = Some(out.clone());
     // Swapped in between the passes: refused before anything is written.
@@ -2213,7 +2254,7 @@ fn an_output_that_becomes_the_input_is_same_file() {
     let pending = engine
         .migrate_path(Container::Fasta, &paths, &MigrateOptions::default())
         .unwrap();
-    std::os::unix::fs::symlink(&input, &out).unwrap();
+    assert!(super::file::tests_hook::symlink(&input, &out));
     let e = pending.commit().unwrap_err();
     assert_eq!(e.usage_code(), Some(UsageCode::SameFile), "{e}");
     assert_eq!(std::fs::read(&input).unwrap(), original);
@@ -2272,10 +2313,10 @@ fn a_test_change_is_for_one_input_and_is_not_replaced() {
 }
 
 #[path = "../../tests/file_safety_cases/mod.rs"]
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(not(any(unix, windows)), allow(dead_code))]
 mod file_safety_cases;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn every_race_case_that_holds_here_passes() {
     use super::file::tests_hook::{self, Change, Moment};

@@ -97,8 +97,9 @@ Expected: green and, after the D1 PR, gating (SC-010).
 - No binding source contains a room constant or a room estimator (`grep -n "TREE_NODE\|json_room\|_tree(\|lines_room\|_ROOM\b\|_FIXED\b\|JSON_PER_\|options_room\|reserve_strip_call" crates/fair-bioheaders-tools-wasm/src/api.rs` finds
   nothing; exact `try_reserve_exact` sizes of a buffer about to be filled are not estimates, SC-005).
 - No binding crate parses options, builds a document tree or matches engine errors to codes itself
-  (`grep -n "serde_json::from_slice\|camel_document\|fn migrate_failure\|json_to_py" crates/fair-bioheaders-tools-capi/src crates/fair-bioheaders-tools-python/src crates/fair-bioheaders-tools-wasm/src`
-  finds nothing for the in-scope operations; error-code matches such as PyO3's `migrate_err`
+  (`grep -rn "serde_json::from_slice\|camel_document\|fn migrate_failure\|json_to_py" crates/fair-bioheaders-tools-capi/src crates/fair-bioheaders-tools-python/src crates/fair-bioheaders-tools-wasm/src`
+  finds only the C and Wasm `migrate_failure`, which hand on the code, message and document of
+  `binding::failure`; error-code matches such as PyO3's `migrate_err`
   on `MigrateError::Usage` move into `binding::failure` and are checked in each move's review;
   SC-006).
 - `crates/CHANGELOG.md` lists F1, F3, F11, F13, F14 and D5 as behaviour fixes.

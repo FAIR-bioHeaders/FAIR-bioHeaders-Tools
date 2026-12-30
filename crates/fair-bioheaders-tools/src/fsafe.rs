@@ -94,13 +94,19 @@ impl std::fmt::Display for Role {
     }
 }
 
-/// A file's identity: device and inode on Unix; elsewhere the canonical
-/// path (see the module's gap note in tasks.md: the Windows volume serial
-/// number and file index are not reachable from stable `std`).
+/// A file's identity (FS-0): device and inode on Unix, the volume's serial
+/// number and the file's index on Windows, the canonical path elsewhere.
+/// A Windows volume that gives distinct files one index (some network and
+/// cloud drives) makes them one file here: a refusal, never an overwrite.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Identity {
     #[cfg(unix)]
     Inode(u64, u64),
+    /// An open handle: Windows keeps the index only while one is.
+    #[cfg(windows)]
+    Handle(std::sync::Arc<same_file::Handle>),
+    /// On Windows, only a file that cannot be opened to ask. It equals no
+    /// `Handle`.
     #[cfg(not(unix))]
     Canonical(PathBuf),
 }
@@ -114,13 +120,14 @@ fn identity(path: &Path) -> Option<Identity> {
     }
     #[cfg(not(unix))]
     {
-        std::fs::canonicalize(path).ok().map(Identity::Canonical)
+        path_identity(path).or_else(|| std::fs::canonicalize(path).ok().map(Identity::Canonical))
     }
 }
 
-/// The identity of an opened file, compared with [`identity`] of the path
-/// it was opened from (M13.1: the engine checks again with the open
-/// handles). `None` where no identity is reachable (non-Unix hosts).
+/// The identity of an opened file, compared with [`path_identity`] of the
+/// path it was opened from (M13.1: the engine checks again with the open
+/// handles). `None` where a handle has no identity (neither Unix nor
+/// Windows).
 pub(crate) fn opened_identity(file: &File) -> Option<Identity> {
     #[cfg(unix)]
     {
@@ -128,27 +135,68 @@ pub(crate) fn opened_identity(file: &File) -> Option<Identity> {
         let m = file.metadata().ok()?;
         Some(Identity::Inode(m.dev(), m.ino()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let handle = same_file::Handle::from_file(file.try_clone().ok()?).ok()?;
+        Some(Identity::Handle(handle.into()))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = file;
         None
     }
 }
 
-/// [`identity`] of a path where the open-handle check applies (Unix).
+/// [`identity`] of a path, only where it compares with an opened file's.
 pub(crate) fn path_identity(path: &Path) -> Option<Identity> {
-    if cfg!(unix) { identity(path) } else { None }
+    #[cfg(unix)]
+    {
+        identity(path)
+    }
+    #[cfg(windows)]
+    {
+        let handle = same_file::Handle::from_path(path).ok()?;
+        Some(Identity::Handle(handle.into()))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 /// The most symbolic links followed in a row (as Linux's `MAXSYMLINKS`).
 const MAX_LINKS: usize = 40;
 
+/// Whether `path` ends in a separator, and so names a directory. Rust's
+/// `Path` methods leave that separator out of the file name.
+fn names_directory(path: &Path) -> bool {
+    let last = path.as_os_str().as_encoded_bytes().last();
+    last.is_some_and(|b| std::path::is_separator(char::from(*b)))
+}
+
+/// Refuse a written path, its links followed, that [`names_directory`] while
+/// no directory is there (FS-1), before anything is written and whatever
+/// the system's rename would do with it. The error is the one Unix gives, on
+/// Windows its counterpart (`ERROR_DIRECTORY`).
+fn refuse_directory_name(resolved: &Path) -> std::io::Result<()> {
+    if names_directory(resolved) {
+        let not_a_directory = if cfg!(windows) { 267 } else { 20 };
+        return Err(std::io::Error::from_raw_os_error(not_a_directory));
+    }
+    Ok(())
+}
+
 /// `path` with its final component's symbolic links resolved, even a
 /// dangling one (it names the file that writing would create). More than
-/// [`MAX_LINKS`] links in a row (a loop) is an error (FS-1).
+/// [`MAX_LINKS`] links in a row (a loop) is an error (FS-1). A path that
+/// ends in a separator stays as it is, so that the separator is not lost.
 fn follow_links(path: &Path) -> std::io::Result<PathBuf> {
     let mut at = path.to_path_buf();
     for _ in 0..=MAX_LINKS {
+        if names_directory(&at) {
+            return Ok(at);
+        }
         match std::fs::symlink_metadata(&at) {
             Ok(m) if m.file_type().is_symlink() => match std::fs::read_link(&at) {
                 Ok(target) => {
@@ -408,9 +456,9 @@ pub fn check_paths(paths: &MigratePaths) -> Result<(), MigrateError> {
     crate::engine::guard(|| check_paths_unguarded(paths).map(|_| ()))
 }
 
-/// [`check_paths`], returning the input's identity as it saw it (Unix
-/// only: elsewhere an opened file has no comparable identity), for the
-/// file layer to compare with the file it opens.
+/// [`check_paths`], returning the input's identity as it saw it (`None`
+/// where an opened file has no comparable identity), for the file layer to
+/// compare with the file it opens.
 pub(crate) fn check_paths_identity(paths: &MigratePaths) -> Result<Option<Identity>, MigrateError> {
     crate::engine::guard(|| check_paths_unguarded(paths))
 }
@@ -452,6 +500,7 @@ fn check_paths_unguarded(paths: &MigratePaths) -> Result<Option<Identity>, Migra
                 ));
             }
         }
+        refuse_directory_name(&n.resolved).map_err(|e| io(path, &e))?;
     }
     for (i, a) in all.iter().enumerate() {
         for b in &all[i + 1..] {
@@ -471,10 +520,13 @@ fn check_paths_unguarded(paths: &MigratePaths) -> Result<Option<Identity>, Migra
         }
     }
     let input = all
-        .iter()
+        .into_iter()
         .find(|n| n.role == Role::Input)
-        .and_then(|n| n.exists.clone());
-    Ok(if cfg!(unix) { input } else { None })
+        .and_then(|n| n.exists);
+    // A canonical path never equals an opened file's identity.
+    #[cfg(not(unix))]
+    let input = input.filter(|i| !matches!(i, Identity::Canonical(_)));
+    Ok(input)
 }
 
 /// How a writer treats its output (FS-0).
@@ -637,6 +689,9 @@ impl Destination {
     ) -> Result<Destination, E> {
         let stat = |path: &Path| match std::fs::metadata(path) {
             Ok(meta) => {
+                if meta.is_file() {
+                    refuse_directory_name(path)?;
+                }
                 refuse(path, &meta)?;
                 Ok(Some(meta))
             }
@@ -673,6 +728,7 @@ impl Destination {
         if existing.as_ref().is_some_and(|m| !m.is_file()) {
             return Ok(Destination::Through(target));
         }
+        refuse_directory_name(&target)?;
         Ok(Destination::Replace { target, existing })
     }
 
@@ -723,10 +779,7 @@ impl Destination {
 }
 
 /// Whether `output` names the same file as `input` (also through a hard or
-/// symbolic link). Unix compares device and inode. Elsewhere the canonical
-/// paths are compared, and, for hard links that canonicalization cannot see,
-/// size and timestamps (a false match refuses a distinct file, never the
-/// reverse).
+/// symbolic link), by [`Identity`]. On Unix the metadata already has it.
 pub(crate) fn same_file(input: &Path, a: &Metadata, output: &Path, b: &Metadata) -> bool {
     #[cfg(unix)]
     {
@@ -736,16 +789,8 @@ pub(crate) fn same_file(input: &Path, a: &Metadata, output: &Path, b: &Metadata)
     }
     #[cfg(not(unix))]
     {
-        if let (Ok(x), Ok(y)) = (input.canonicalize(), output.canonicalize()) {
-            if x == y {
-                return true;
-            }
-        }
-        a.is_file()
-            && b.is_file()
-            && a.len() == b.len()
-            && a.modified().ok() == b.modified().ok()
-            && a.created().ok() == b.created().ok()
+        let _ = (a, b);
+        identity(input).is_some_and(|input| identity(output) == Some(input))
     }
 }
 
@@ -842,6 +887,7 @@ impl AtomicOutput {
                 format!("the output {} names no file", resolved.display()),
             ));
         }
+        refuse_directory_name(&resolved).map_err(|e| io(target, &e))?;
         let temporary =
             Temporary::create(Profile::ReplaceOnly, resolved).map_err(|(path, e)| io(&path, &e))?;
         temporary
@@ -954,6 +1000,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The table the Python wrapper reads too (specs/021 SC-009).
+    #[cfg(unix)]
+    #[test]
+    fn descriptor_numbers_are_those_of_the_shared_table() {
+        let table: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/data/file-safety/descriptor-numbers.json"
+        ))
+        .unwrap();
+        let rows = table["paths"].as_array().unwrap();
+        assert!(rows.len() >= 20);
+        for row in rows {
+            let mut path = row["path"].as_str().unwrap().to_owned();
+            if let Some(digit) = row["digit"].as_str() {
+                let times = row["times"].as_u64().unwrap();
+                path.push_str(&digit.repeat(usize::try_from(times).unwrap()));
+            }
+            let number = descriptor_number(Path::new(&path)).map(u64::from);
+            assert_eq!(number, row["number"].as_u64(), "{path:?}");
+        }
+    }
+
     /// As released: the output in the message, and no path or error number
     /// of their own (Python's exception class depends on them).
     #[test]
@@ -975,6 +1042,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// FS-7: a path and the file opened from it have one identity, and a
+    /// replacement has another, also while the first is still open.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn an_opened_file_has_its_paths_identity() {
+        let dir = scratch("identity");
+        let (path, other) = (dir.join("in.fa"), dir.join("other.fa"));
+        for p in [&path, &other] {
+            std::fs::write(p, b">a\nACGT\n").unwrap();
+        }
+        let file = File::open(&path).unwrap();
+        let opened = opened_identity(&file);
+        assert!(opened.is_some());
+        assert_eq!(opened, path_identity(&path));
+        assert_ne!(opened, path_identity(&other));
+        // The same length and times do not make two files one.
+        let (a, b) = (path.metadata().unwrap(), other.metadata().unwrap());
+        assert!(same_file(&path, &a, &path, &a) && !same_file(&path, &a, &other, &b));
+        std::fs::rename(&other, &path).unwrap();
+        assert_ne!(opened, path_identity(&path));
+        assert_eq!(path_identity(&other), None);
+        // The directory too: two spellings of it are one.
+        assert_eq!(path_identity(&dir), path_identity(&dir.join(".")));
+        drop((file, opened));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn same_files_are_refused() {
         let dir = scratch("same");
@@ -983,11 +1077,15 @@ mod tests {
         let mut paths = MigratePaths::new(&input);
         paths.output = Some(input.clone());
         assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
+            use crate::migrate::tests_symlink as symlink;
             std::fs::hard_link(&input, dir.join("hard.fa")).unwrap();
-            std::os::unix::fs::symlink(&input, dir.join("soft.fa")).unwrap();
+            let links = symlink(&input, &dir.join("soft.fa"));
             for other in ["hard.fa", "soft.fa"] {
+                if other == "soft.fa" && !links {
+                    continue;
+                }
                 let mut paths = MigratePaths::new(&input);
                 paths.output = Some(dir.join(other));
                 assert_eq!(
@@ -997,11 +1095,12 @@ mod tests {
                 );
             }
             // A dangling link to the (new) output.
-            std::os::unix::fs::symlink(dir.join("new.fa"), dir.join("dangling.json")).unwrap();
-            let mut paths = MigratePaths::new(&input);
-            paths.output = Some(dir.join("new.fa"));
-            paths.report = Some(dir.join("dangling.json"));
-            assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+            if symlink(&dir.join("new.fa"), &dir.join("dangling.json")) {
+                let mut paths = MigratePaths::new(&input);
+                paths.output = Some(dir.join("new.fa"));
+                paths.report = Some(dir.join("dangling.json"));
+                assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+            }
         }
         let mut paths = MigratePaths::new(&input);
         paths.report = Some(input.clone());
@@ -1028,17 +1127,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
+    /// On Windows through a junction, which needs no privilege.
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_link_to_the_directory_is_the_same_directory() {
         let dir = scratch("dirlink");
         let input = dir.join("in.fa");
         std::fs::write(&input, b"x").unwrap();
         std::fs::create_dir(dir.join("d")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("d"), dir.join("dl")).unwrap();
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J", "dl", "d"])
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
         let mut paths = MigratePaths::new(&input);
         paths.output = Some(dir.join("dl").join("new.fa"));
         paths.report = Some(dir.join("d").join("new.fa"));
+        assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        // The same for a file that exists.
+        std::fs::write(dir.join("d").join("new.fa"), b"x").unwrap();
         assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
         let _ = std::fs::remove_dir_all(&dir);
     }

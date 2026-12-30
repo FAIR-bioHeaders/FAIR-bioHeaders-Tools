@@ -1538,7 +1538,8 @@ impl MigrateStream {
 /// A [`Engine::migrate_path`] result. For `migrated` (not `check_only`)
 /// the output is written to a temporary file beside the target and not yet
 /// renamed: [`PathMigration::commit`] puts it in place; dropping the value
-/// deletes it.
+/// deletes it. On Windows the input stays open until then (commit checks
+/// that the output has not become it), so nothing can be renamed over it.
 #[derive(Debug)]
 #[non_exhaustive]
 #[must_use = "a migrated output is in place only after commit"]
@@ -1553,7 +1554,8 @@ pub struct PathMigration {
 struct Pending {
     output: super::AtomicOutput,
     target: std::path::PathBuf,
-    /// The identity of the input as opened (Unix).
+    /// The identity of the input as opened. On Windows it holds the input
+    /// open, which keeps the index valid.
     input: Option<fsafe::Identity>,
     /// The input as named, for the test hook.
     #[cfg(test)]
@@ -1889,7 +1891,6 @@ pub(crate) mod tests_hook {
     use std::path::{Path, PathBuf};
 
     /// When it happens (specs/021 contracts/host-file-safety.md FS-7).
-    #[cfg_attr(not(unix), allow(dead_code))]
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub(crate) enum Moment {
         /// After the path check, before the input is opened.
@@ -1900,8 +1901,7 @@ pub(crate) mod tests_hook {
         BeforeCommit,
     }
 
-    /// What happens. Only Unix tests use the last two.
-    #[cfg_attr(not(unix), allow(dead_code))]
+    /// What happens.
     pub(crate) enum Change {
         /// The input's bytes are rewritten in place.
         Rewrite(Vec<u8>),
@@ -1909,6 +1909,26 @@ pub(crate) mod tests_hook {
         Replace(Vec<u8>),
         /// The output target becomes a symbolic link to the input.
         LinkOutputToInput,
+    }
+
+    /// A symbolic link at `at` to the file `to`. `false` only on Windows,
+    /// for a user without the privilege to make one.
+    #[must_use]
+    pub(crate) fn symlink(to: &Path, at: &Path) -> bool {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
+        #[cfg(windows)]
+        if let Err(e) = std::os::windows::fs::symlink_file(to, at) {
+            // ERROR_PRIVILEGE_NOT_HELD
+            assert_eq!(e.raw_os_error(), Some(1314), "{e}");
+            // CI's user has it: nothing may pass there unchecked.
+            assert!(std::env::var_os("CI").is_none(), "{e}");
+            return false;
+        }
+        #[cfg(any(unix, windows))]
+        return true;
+        #[cfg(not(any(unix, windows)))]
+        panic!("no link from {at:?} to {to:?} on this host");
     }
 
     thread_local! {
@@ -1935,14 +1955,11 @@ pub(crate) mod tests_hook {
     }
 
     /// Whether what was set has been done.
-    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn done() -> bool {
         NEXT.with(|n| n.borrow().is_none())
     }
 
     pub(super) fn at(moment: Moment, input: &Path, output: Option<&Path>) {
-        #[cfg(not(unix))]
-        let _ = output; // Only the Unix link case uses it.
         let next = NEXT.with(|n| {
             n.borrow_mut()
                 .take_if(|(when, of, _)| *when == moment && of == input)
@@ -1957,12 +1974,10 @@ pub(crate) mod tests_hook {
                 std::fs::write(&new, bytes).unwrap();
                 std::fs::rename(&new, &input).unwrap();
             }
-            Change::LinkOutputToInput =>
-            {
-                #[cfg(unix)]
+            Change::LinkOutputToInput => {
                 if let Some(output) = output {
                     let _ = std::fs::remove_file(output);
-                    std::os::unix::fs::symlink(&input, output).unwrap();
+                    assert!(symlink(&input, output));
                 }
             }
         }

@@ -193,12 +193,12 @@ lines in its description.
 
 ## Phase 17: User Story 4 — PR-17 Windows identity and gating (D1, D2, D3)
 
-- [ ] T064 [US4] Add `same-file = "1"` under `[target.'cfg(windows)'.dependencies]` in `crates/fair-bioheaders-tools/Cargo.toml`; update `Cargo.lock` and `crates/fair-bioheaders-tools-wasm/Cargo.lock` (`tests/lockfile.rs` must agree)
-- [ ] T065 [US4] Use `same_file::Handle` for Windows identity in `fsafe.rs` (`check_paths`, the opened-input recheck that `opened_identity` skips today) and in strip and combine's `same_file` (`strip.rs:1306-1331`; F4, F10)
-- [ ] T066 [P] [US4] Add `cfg(windows)` tests in `crates/fair-bioheaders-tools/src/fsafe.rs` tests: hard links refused, opened-input recheck, read-only target kept, case-variant new names, unpaired-surrogate name kept (FR-033)
-- [ ] T067 [P] [US4] Confirm `cargo deny check` passes (MIT and Apache-2.0 are already allowed in `deny.toml`; edit only if it fails); record the supplemental `cargo-vet` lane's output for the three crates in the PR (the lane is non-gating, with no `supply-chain/` store); list `same-file`, `winapi-util` and `windows-sys` in `crates/fair-bioheaders-tools-python/THIRD-PARTY-LICENSES.yaml` and the C ABI notices for Windows artifacts only; confirm `cargo tree --target x86_64-unknown-linux-gnu` has none of them (FR-031)
-- [ ] T068 [P] [US4] Rewrite the Windows identity text in `specs/020-spec-v1-support/contracts/migrate.md` (lines 1209-1215, 1241, 1409, 1734) to the D1 rule and mark the gap closed in the T054a item 8 notes of `specs/020-spec-v1-support/tasks.md` (lines 307-313, 365-368) (D2, SC-011)
-- [ ] T069 [US4] Fix the remaining items of `specs/021-shared-binding-layer/windows-triage.md` (or file them, per plan risk 3); make `test-windows` gating in `rust-ok` in `.github/workflows/rust.yml` (SC-010)
+- [X] T064 [US4] Add `same-file = "1"` under `[target.'cfg(windows)'.dependencies]` in `crates/fair-bioheaders-tools/Cargo.toml`; update `Cargo.lock` and `crates/fair-bioheaders-tools-wasm/Cargo.lock` (`tests/lockfile.rs` must agree)
+- [X] T065 [US4] Use `same_file::Handle` for Windows identity in `fsafe.rs` (`check_paths`, the opened-input recheck that `opened_identity` skips today) and in strip and combine's `same_file` (`strip.rs:1306-1331`; F4, F10)
+- [X] T066 [P] [US4] Add `cfg(windows)` tests in `crates/fair-bioheaders-tools/src/fsafe.rs` tests: hard links refused, opened-input recheck, read-only target kept, case-variant new names, unpaired-surrogate name kept (FR-033)
+- [X] T067 [P] [US4] Confirm `cargo deny check` passes (MIT and Apache-2.0 are already allowed in `deny.toml`; edit only if it fails); record the supplemental `cargo-vet` lane's output for the three crates in the PR (the lane is non-gating, with no `supply-chain/` store); list `same-file`, `winapi-util` and `windows-sys` in `crates/fair-bioheaders-tools-python/THIRD-PARTY-LICENSES.yaml` and the C ABI notices for Windows artifacts only; confirm `cargo tree --target x86_64-unknown-linux-gnu` has none of them (FR-031)
+- [X] T068 [P] [US4] Rewrite the Windows identity text in `specs/020-spec-v1-support/contracts/migrate.md` (lines 1209-1215, 1241, 1409, 1734) to the D1 rule and mark the gap closed in the T054a item 8 notes of `specs/020-spec-v1-support/tasks.md` (lines 307-313, 365-368) (D2, SC-011)
+- [X] T069 [US4] Fix the remaining items of `specs/021-shared-binding-layer/windows-triage.md` (or file them, per plan risk 3); make `test-windows` gating in `rust-ok` in `.github/workflows/rust.yml` (SC-010)
 
 **Checkpoint**: US4 is complete for the engine.
 
@@ -206,44 +206,44 @@ lines in its description.
 
 ## Phase 18: User Story 3 — PR-18 JS host on the case set (bug hunt)
 
-- [ ] T070 [US3] Add the Node runner `crates/fair-bioheaders-tools-wasm/js/test/file-safety.test.mjs` reading `crates/fair-bioheaders-tools/tests/data/file-safety/cases.json`, with `beforeOpen`/`betweenPasses`/`beforeCommit` test hooks; the `unicode-version-sensitive` cases record Node's outcome (F9)
-- [ ] T071 [US3] Compare missing-parent paths as written, never `path.resolve` (`crates/fair-bioheaders-tools-wasm/js/index.js:2000, 2007`; F6); temporary suffix from `[a-z0-9]`, 16 attempts, NAME cut to 64 characters and 128 bytes (`index.js:2149-2159`; F7, FS-5)
-- [ ] T072 [US3] Report an input replaced between check and open as `same-file` (`crates/fair-bioheaders-tools-wasm/js/index.js:1367-1369`; F12, FS-7)
-- [ ] T073 [US3] Accept `string | Buffer | URL` paths in `checkPaths`, `AtomicOutput.create` and `migrateFile`; fold only valid UTF-8 names; update `crates/fair-bioheaders-tools-wasm/js/index.d.ts` (Q5, FR-028)
-- [ ] T074 [US6] Bug-hunt review of `js/index.js` file paths against the contract
+- [X] T070 [US3] Add the Node runner `crates/fair-bioheaders-tools-wasm/js/test/file-safety.test.mjs` reading `crates/fair-bioheaders-tools/tests/data/file-safety/cases.json`, with `beforeOpen`/`betweenPasses`/`beforeCommit` test hooks; the `unicode-version-sensitive` cases record Node's outcome (F9)
+- [X] T071 [US3] Compare missing-parent paths as written, never `path.resolve` (`crates/fair-bioheaders-tools-wasm/js/index.js:2000, 2007`; F6); temporary suffix from `[a-z0-9]`, 16 attempts, NAME cut to 64 characters and 128 bytes (`index.js:2149-2159`; F7, FS-5)
+- [X] T072 [US3] Report an input replaced between check and open as `same-file` (`crates/fair-bioheaders-tools-wasm/js/index.js:1367-1369`; F12, FS-7)
+- [X] T073 [US3] Accept `string | Buffer | URL` paths in `checkPaths`, `AtomicOutput.create` and `migrateFile`; fold only valid UTF-8 names; update `crates/fair-bioheaders-tools-wasm/js/index.d.ts` (Q5, FR-028)
+- [X] T074 [US6] Bug-hunt review of `js/index.js` file paths against the contract
 
 ---
 
 ## Phase 19: User Story 3 — PR-19 Java host on the case set (bug hunt)
 
-- [ ] T075 [US3] Add `crates/fair-bioheaders-tools-wasm/java/src/test/java/io/github/fairbioheaders/core/FileSafetyTest.java` reading the same case file, with the same three hooks; the `unicode-version-sensitive` cases record the JDK's outcome (F9)
-- [ ] T076 [US3] Compare missing-parent paths as written, never `normalize()` (`crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/FhMigratePaths.java:123, 130`; F6); suffix from `[a-z0-9]`, 16 attempts, NAME cut to 64 characters and 128 bytes in `FhAtomicOutput.java:71-82` (F7, FS-5)
-- [ ] T077 [US3] When `fileKey` is null (Windows), check at commit that the output is not the opened input with `Files.isSameFile` in `Input.notTheOutput` (`crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/FhEngine.java:655`; F5); report a replaced input as `same-file` (`FhEngine.java:694-702`; F12); compare a new path's parent by `Files.isSameFile`, not `toRealPath`, when there is no file key (`FhMigratePaths.java:100`; FS-10)
-- [ ] T078 [US3] Refuse a name whose `toString()` does not round-trip before `fold` (`crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/FhMigratePaths.java:103`) as `bad-options` (Q5)
-- [ ] T079 [US6] Bug-hunt review of the Java file paths against the contract
+- [X] T075 [US3] Add `crates/fair-bioheaders-tools-wasm/java/src/test/java/io/github/fairbioheaders/core/FileSafetyTest.java` reading the same case file, with the same three hooks; the `unicode-version-sensitive` cases record the JDK's outcome (F9)
+- [X] T076 [US3] Compare missing-parent paths as written, never `normalize()` (`crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/FhMigratePaths.java:123, 130`; F6); suffix from `[a-z0-9]`, 16 attempts, NAME cut to 64 characters and 128 bytes in `FhAtomicOutput.java:71-82` (F7, FS-5)
+- [X] T077 [US3] When `fileKey` is null (Windows), check at commit that the output is not the opened input with `Files.isSameFile` in `Input.notTheOutput` (`crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/FhEngine.java:655`; F5); report a replaced input as `same-file` (`FhEngine.java:694-702`; F12); compare a new path's parent by `Files.isSameFile`, not `toRealPath`, when there is no file key (`FhMigratePaths.java:100`; FS-10)
+- [X] T078 [US3] Refuse a name whose `toString()` does not round-trip before `fold` (`crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/FhMigratePaths.java:103`) as `bad-options` (Q5)
+- [X] T079 [US6] Bug-hunt review of the Java file paths against the contract
 
 ---
 
 ## Phase 20: User Story 3 + 5 — PR-20 Python wrapper on the case set (bug hunt)
 
-- [ ] T080 [US3] Add `crates/fair-bioheaders-tools-python/tests/test_file_safety.py` running the `replace-or-in-place` cases through the wrapper
-- [ ] T081 [US3] Mask with `0o777` instead of `stat.S_IMODE` (`crates/fair-bioheaders-tools-python/python/fair_bioheaders_tools/__init__.py:963`; F1) and name the temporary file `.NAME.fhstrip-XXXXXX` (F7)
-- [ ] T082 [US5] Make `_descriptor_number` (`__init__.py:885-898`) agree with the engine: `None` past `u32::MAX`, for empty or non-ASCII digits, and for `bytes` paths without raising (D5, F8); add the ≥ 20-path table test of SC-009
-- [ ] T083 [US6] Bug-hunt review of the wrapper's file paths
+- [X] T080 [US3] Add `crates/fair-bioheaders-tools-python/tests/test_file_safety.py` running the `replace-or-in-place` cases through the wrapper
+- [X] T081 [US3] Mask with `0o777` instead of `stat.S_IMODE` (`crates/fair-bioheaders-tools-python/python/fair_bioheaders_tools/__init__.py:963`; F1) and name the temporary file `.NAME.fhstrip-XXXXXX` (F7)
+- [X] T082 [US5] Make `_descriptor_number` (`__init__.py:885-898`) agree with the engine: `None` past `u32::MAX`, for empty or non-ASCII digits, and for `bytes` paths without raising (D5, F8); add the ≥ 20-path table test of SC-009
+- [X] T083 [US6] Bug-hunt review of the wrapper's file paths
 
 ---
 
 ## Phase 21: User Story 4 — PR-21 Windows host lane (Q2)
 
-- [ ] T084 [US4] Add `file-safety-windows` to `.github/workflows/wasm.yml` (`windows-2025`; Node runner and `FileSafetyTest` only), filtered on the hosts' file code, the case file and the runners, and gating in `wasm-ok` (FR-035)
+- [X] T084 [US4] Add `file-safety-windows` to `.github/workflows/wasm.yml` (`windows-2025`; Node runner and `FileSafetyTest` only), filtered on the hosts' file code, the case file and the runners, and gating in `wasm-ok` (FR-035)
 
 ---
 
 ## Phase 22: Polish — PR-22 phase close
 
-- [ ] T085 Verify every success criterion SC-001 to SC-014 and attach the receipts (oracle report, quickstart step 4 digests, timing of SC-008, Windows runs) to the PR
-- [ ] T086 [P] Cross-link `specs/021-shared-binding-layer/contracts/host-file-safety.md` from `specs/020-spec-v1-support/contracts/migrate.md` M13.1 and `specs/017-wasm-core/contracts/wasm-interface.md`
-- [ ] T087 [P] Consolidate the CHANGELOG entries (F1, F3, F11, F13, F14, D5) in `crates/CHANGELOG.md` and set `spec.md` status to "Implemented"
+- [X] T085 Verify every success criterion SC-001 to SC-014 and attach the receipts (oracle report, quickstart step 4 digests, timing of SC-008, Windows runs) to the PR
+- [X] T086 [P] Cross-link `specs/021-shared-binding-layer/contracts/host-file-safety.md` from `specs/020-spec-v1-support/contracts/migrate.md` M13.1 and `specs/017-wasm-core/contracts/wasm-interface.md`
+- [X] T087 [P] Consolidate the CHANGELOG entries (F1, F3, F11, F13, F14, D5) in `crates/CHANGELOG.md` and set `spec.md` status to "Implemented"
 
 ---
 

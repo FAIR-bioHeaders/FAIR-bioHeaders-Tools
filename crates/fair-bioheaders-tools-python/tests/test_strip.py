@@ -52,7 +52,10 @@ def test_rejection_is_a_verdict(engine):
 
 def test_identity_and_header_only(engine):
     assert engine.strip(b"").payload == b""
-    assert engine.strip(b">s\nAC\n").payload == b">s\nAC\n"
+    plain = engine.strip(b">s\nAC\n")
+    assert plain.payload == b">s\nAC\n"
+    # `stripped` says that the call succeeded, not that a header was there.
+    assert plain.stripped and plain.header_lines == plain.header_bytes == 0
     only = engine.strip(b";~a: 1\n", container="fasta")
     assert only.payload == b"" and only.header_lines == 1
 
