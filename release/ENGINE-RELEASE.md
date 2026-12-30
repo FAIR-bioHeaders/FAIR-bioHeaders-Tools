@@ -50,6 +50,15 @@ macOS arm64 (11.0+), macOS x86_64 (10.12+), Windows x86_64; all
    `X.Y.Z-SNAPSHOT`). The Wasm artifacts are built by `wasm.yml`, with the
    `--remap-path-prefix` flags (no absolute paths in the module), and
    checked, before they are attached (specs/017, T014).
+
+   In the same release PR, set the root [CITATION.cff](../CITATION.cff)
+   version to the full `core-vX.Y.Z` tag and `date-released` to the intended
+   public release date (UTC). Recheck the date before tagging. Run
+   `python3 scripts/check_release_versions.py` with Python 3.11+ from the
+   repository root. Its optional `--tag` is for the historical Python package.
+   Keep the title `FAIR-bioHeaders Tools`, the [Tools concept DOI](https://doi.org/10.5281/zenodo.6762547)
+   and historical identifiers. Confirm authors, ORCIDs and licence against
+   the release inputs. Leave the version DOI out until Zenodo assigns it.
 5. If the release changes the ABI (`ABI_VERSION` in
    `crates/fair-bioheaders-tools/src/engine.rs`, for example 0.1 → 0.2),
    the sequence in "Changing the ABI" below is complete: `TOOLKIT_ABI_TRANSITION`
@@ -307,6 +316,15 @@ that all eight files are listed, each shows a provenance attestation, and the
 metadata (licence `MPL-2.0`, `Requires-Python >=3.9`, URLs) is correct. Record
 the run URL, file hashes and the clean-install output on Tools-Python#4,
 Tools#205 and specification#296.
+
+Check the new Zenodo record against the full tag, tagged commit, archive
+bytes, title, creators, rights and publication date. Confirm its parent DOI
+is `10.5281/zenodo.6762547` and check community membership separately.
+Record the result in [Specification #299](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/issues/299).
+Append the confirmed version DOI to the citation identifiers and README
+release table in a follow-up PR. Preserve earlier titles, tags and DOIs,
+including those with the same numeric version. Tools-Python has a separate
+[concept DOI](https://doi.org/10.5281/zenodo.24576019).
 
 ## Recovery
 
