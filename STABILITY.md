@@ -262,7 +262,6 @@ Engine:
 - Wasm interface 1.0.
 - `reportVersion` in the C ABI result document. `report_version` in the Wasm results, the
   PyO3 dicts and the `export-dcmi` report. The Wasm info document keeps `wasm_interface`.
-- The PyO3 `Engine()` default profile moves from `python` to `family-1`.
 - A PyO3 API reference (section 7).
 - A vocabulary snapshot test covering: the pointer and location form, statuses, layer names,
   `not_run_reason`, `migrate` reasons and change kinds, and the Python toolkit's

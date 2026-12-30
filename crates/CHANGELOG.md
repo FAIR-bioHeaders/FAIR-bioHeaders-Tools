@@ -20,8 +20,8 @@ and Maven jars are attached to the GitHub Release and are not published by CI.
 Upgrading:
 - **The default profile is `family-1` on every host, Python included.** A
   record that cites the unversioned raw-main schema is read as v1.0.0. One that
-  states an earlier major is still read as that major, against v0.8.0, with a
-  `V8.earlier-major` warning. Select the `python` profile to keep the 0.10.0
+  states FHR 2.0 or 2.1, or FHP or FHGFF3 1.0 to 1.2, is read against v0.8.0
+  with a `V8.earlier-major` warning. FHR 1 records are read as before (V6). Select the `python` profile to keep the 0.10.0
   reading. Files that cite a tagged release are read as before.
 - **Under `python` and `test-narrow` a v1.0.0 citation is
   `NOTRUN.outside-profile`**: it is not checked, and never reported as valid.
@@ -32,6 +32,18 @@ Upgrading:
   `fhgmCheckModels` result changed (Tools#326).
 - **Output files:** `migrate` refuses an output that is a descriptor path such
   as `/dev/stdout`, and no writer accepts an output that ends in a separator.
+  An output that replaces a file no longer keeps its set-user-ID, set-group-ID
+  or sticky bit.
+- **Python: check the permissions of new `strip` and `combine` outputs.** An
+  output written from bytes, a buffer or a file object now gets the
+  permissions your umask gives, as an output from a path does. It was always
+  readable by its owner only (`0600`).
+- **Messages changed; verdicts did not.** Python's engine errors begin with
+  their kind (`invalid argument: …`). A failed `anyOf` or `oneOf` in a schema
+  is reported in Python `jsonschema`'s words, at the most relevant value, under
+  every profile.
+- **JavaScript and Java: an engine option given twice is refused.** 0.10.0
+  kept the last one.
 
 Known issues:
 - C ABI: passing a live handle of the wrong type (an options handle as an
@@ -978,10 +990,8 @@ Breaking (specs/020 P2, FAIR-bioHeaders-Specification#330):
   near-miss suggestion names `…/fhr/v1.0.0`). Reports carry
   `profile_id: "family-1"` and its digest. The `python` and `test-narrow`
   profiles keep their bytes and their behaviour: select `python` to keep
-  reading raw-main as v0.8.0. **The Python binding keeps `python` as its
-  default** (`Engine()`), because its consumer, the `fair-bioheaders`
-  toolkit, builds engines without a profile and reads Specification v0.8.0;
-  it moves when the toolkit ships the v1.0.0 schemas.
+  reading raw-main as v0.8.0. The Python binding's `Engine()` followed
+  later in this release (specs/020 T022b, above).
   The profile default changes neither interface version: the C ABI stays
   0.7, and a C or Wasm host detects the default through the result provenance (`FH_PROV_PROFILE_ID`,
   `provenance.profile_id`) or the profile list (`FH_CAP_PROFILES`,
@@ -1021,7 +1031,7 @@ Breaking (specs/020 P2, FAIR-bioHeaders-Specification#330):
   take a profile; `build_microdata_contract_for` returns a `Result`, and a
   profile whose current release ships no schema for the family (e.g.
   `test-narrow` and FHT) is an unsupported-microdata error, not a panic.
-  The Python binding's default (`python`) is unchanged, but
+  In the Python binding,
   `Engine(profile="family-1")` or `Engine(profile="test-narrow")` now gets
   that profile's microdata export, embed and read. Untyped
   `schemaVersion` text (no `data-fhr-type`) selects as the string that
@@ -1050,8 +1060,9 @@ Prepared (specs/020 P1, FAIR-bioHeaders-Specification#330):
   a `v1.0.0` release row, a `prepared` entry naming that commit and a
   `contracts` table (file → header type and contract version) for rule V8.
   The released `python` and `test-narrow` profiles do not list v1.0.0: under
-  them a v1.0.0 citation is still an unsupported schema version (V4) with
-  the same message, and their bytes are unchanged. Reports' `bundle_id` and
+  them a v1.0.0 citation was still an unsupported schema version (V4) while
+  the release was prepared, and is `NOTRUN.outside-profile` in this release;
+  their bytes are unchanged. Reports' `bundle_id` and
   `bundle_manifest_sha256` change because the manifest does. The `C-V100`
   conformance suite runs the #331 vectors under `family-1`: at `896341a`,
   401 of the 409 vectors in the engine's scope pass and the other 8 are
