@@ -1112,6 +1112,8 @@ mod tests {
             "not a uri",
             "",
             "https://[zz]/",
+            // `rfc3987` takes only a lower-case `v`.
+            "https://[V1.x]/",
             "https://example.org/%zz",
             "https://example.org/\u{e9}",
             "https://example.org:x/",

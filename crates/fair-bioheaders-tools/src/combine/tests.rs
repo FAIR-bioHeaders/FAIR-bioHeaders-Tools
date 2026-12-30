@@ -361,8 +361,6 @@ fn a_rejection_comes_before_the_output_is_reserved_on_a_big_stack() {
     ];
     for (what, record, container, head, expected) in cases {
         let input = [head, &body[..]].concat();
-        let mut late = input.clone();
-        late.extend_from_slice(b";~late: 1\n");
         for (variant, sequence) in transports(&input) {
             let single = outcome(engine.combine_value(record, &sequence, container));
             let failing = outcome(engine.combine_value_failing(record, &sequence, container, true));

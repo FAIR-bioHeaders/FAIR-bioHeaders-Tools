@@ -128,7 +128,8 @@ fn ipv6(s: &[u8]) -> bool {
 }
 
 fn ipvfuture(s: &[u8]) -> bool {
-    // `v HEXDIG+ "." ( unreserved / sub-delims / ":" )+`
+    // `v HEXDIG+ "." ( unreserved / sub-delims / ":" )+`. RFC 3986 allows
+    // `V` too; `rfc3987`, which the reference uses, does not.
     let Some(rest) = s.strip_prefix(b"v") else {
         return false;
     };

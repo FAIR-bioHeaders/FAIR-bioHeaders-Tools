@@ -344,15 +344,19 @@ fn models_of(header: &Value) -> &[Value] {
     }
 }
 
+/// A record's slot in an index by identity (a table grown by doubling holds
+/// three times its size at once).
+const INDEX_SLOT: usize = 3 * (std::mem::size_of::<(String, usize)>() + 1);
+
 /// Room for [`carrier_models`] of `header`: each record cloned, with its
-/// identity.
+/// identity and that in the index.
 fn models_room(header: &Value) -> usize {
     models_of(header).iter().fold(
         3 * std::mem::size_of::<(String, Value)>() * models_of(header).len(),
         |a, model| {
             a.saturating_add(room::clone(model))
-                .saturating_add(64)
-                .saturating_add(room::text(model.get("modelId")))
+                .saturating_add(2 * 64 + INDEX_SLOT)
+                .saturating_add(room::text(model.get("modelId")).saturating_mul(2))
         },
     )
 }
@@ -534,11 +538,11 @@ pub(super) fn check_snapshot(
             Ok(())
         })(),
     )?;
-    // K3: each identity, its NFC key and its spellings.
+    // K3: each identity, its NFC key, its spellings and its index slot.
     room::reserve(
         || {
             models.iter().fold(room::FIXED, |a, model| {
-                a.saturating_add(192)
+                a.saturating_add(192 + INDEX_SLOT)
                     .saturating_add(room::text(model.get("modelId")).saturating_mul(6))
             })
         },
@@ -625,17 +629,21 @@ pub(super) fn py_str(value: Option<&Value>) -> String {
 /// reference on older `unicodedata` may keep apart a pair that newer
 /// decompositions or combining classes make one ID.
 fn check_unique_ids<'a>(models: impl Iterator<Item = &'a Value>) -> Result<(), Stop> {
+    use std::collections::hash_map::Entry;
     use unicode_normalization::UnicodeNormalization;
-    let mut seen: Vec<(String, Vec<String>)> = Vec::new();
+    let mut seen: Vec<Vec<String>> = Vec::new();
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for model in models {
         let id = py_str(model.get("modelId"));
-        let key: String = id.nfc().collect();
-        match seen.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, ids)) => ids.push(id),
-            None => seen.push((key, vec![id])),
+        match index.entry(id.nfc().collect()) {
+            Entry::Occupied(at) => seen[*at.get()].push(id),
+            Entry::Vacant(slot) => {
+                slot.insert(seen.len());
+                seen.push(vec![id]);
+            }
         }
     }
-    for (_, ids) in seen {
+    for ids in seen {
         if ids.len() > 1 {
             let mut spellings = ids.clone();
             spellings.sort();
@@ -1010,12 +1018,16 @@ impl Snapshot {
 
 pub(super) fn carrier_models(header: &Value) -> Vec<(String, Value)> {
     let mut out: Vec<(String, Value)> = Vec::new();
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     if let Some(Value::Array(models)) = header.get(MODELS) {
         for model in models {
             let id = py_str(model.get("modelId"));
-            match out.iter_mut().find(|(k, _)| *k == id) {
-                Some((_, slot)) => *slot = model.clone(),
-                None => out.push((id, model.clone())),
+            match index.get(&id) {
+                Some(&at) => out[at].1 = model.clone(),
+                None => {
+                    index.insert(id.clone(), out.len());
+                    out.push((id, model.clone()));
+                }
             }
         }
     }
