@@ -235,6 +235,10 @@ done once, for all three.
 
 ### Specification v1.0.0 and `migrate` (specs/020), and the rest
 
+- A `migrate` report keeps the sign of a decimal negative zero (`-0.0`) in
+  `changes[].from`, `changes[].to` and a suggestion's `value`, as the migrated
+  record does; it said `0.0` (Specification#330). Other reports' `metadata`
+  still gives the exact value, `0.0`, in the C and Wasm interfaces.
 - **CI: the ABI 0.8 change completed the three-PR sequence.** #385 set
   `TOOLKIT_ABI_TRANSITION: '0.8'`. It is now cleared, and the toolkit jobs
   run Tools-Python at `ce1f609`: main after its #57, with `REQUIRED_ABI`

@@ -647,26 +647,50 @@ impl Sink for Tree {
 /// Record content: its keys are never re-cased.
 impl Walk for Value {
     fn walk<S: Sink>(&self, sink: &mut S) -> Result<(), S::Error> {
-        match self {
-            Value::Null => sink.null(),
-            Value::Bool(b) => sink.bool(*b),
-            Value::Number(n) => sink.number(n),
-            Value::String(s) => sink.string(s),
-            Value::Array(items) => {
-                sink.begin_array()?;
-                for item in items {
-                    item.walk(sink)?;
-                }
-                sink.end_array()
+        walk_value(self, sink, S::number)
+    }
+}
+
+/// A [`Value`] whose decimal negative zeros are written `-0.0`, as the
+/// migrated record has them. `Value` itself writes `0.0`, the exact value.
+pub(crate) struct Signed<'a>(pub(crate) &'a Value);
+
+impl Walk for Signed<'_> {
+    fn walk<S: Sink>(&self, sink: &mut S) -> Result<(), S::Error> {
+        walk_value(self.0, sink, |sink, n| {
+            if n.is_negative_zero() {
+                sink.number_text("-0.0")
+            } else {
+                sink.number(n)
             }
-            Value::Object(items) => {
-                sink.begin_object()?;
-                for (key, item) in items {
-                    sink.content_key(key)?;
-                    item.walk(sink)?;
-                }
-                sink.end_object()
+        })
+    }
+}
+
+fn walk_value<S: Sink>(
+    value: &Value,
+    sink: &mut S,
+    number: fn(&mut S, &Number) -> Result<(), S::Error>,
+) -> Result<(), S::Error> {
+    match value {
+        Value::Null => sink.null(),
+        Value::Bool(b) => sink.bool(*b),
+        Value::Number(n) => number(sink, n),
+        Value::String(s) => sink.string(s),
+        Value::Array(items) => {
+            sink.begin_array()?;
+            for item in items {
+                walk_value(item, sink, number)?;
             }
+            sink.end_array()
+        }
+        Value::Object(items) => {
+            sink.begin_object()?;
+            for (key, item) in items {
+                sink.content_key(key)?;
+                walk_value(item, sink, number)?;
+            }
+            sink.end_object()
         }
     }
 }
