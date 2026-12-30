@@ -7,6 +7,41 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+## 0.11.0 — 2026-12-30
+
+This release reads the FAIR-bioHeaders Specification v1.0.0 (FHR 3.0, FHP 2.0,
+FHGFF3 2.0) and adds `migrate`, which moves a file from an earlier contract to
+the v1.0.0 one. `migrate` is available in Rust, the C ABI, Python, JavaScript
+and Java. The C ABI is 0.8 and the Wasm interface 0.12. The engine's hosts now
+share one layer for options, results and errors, and follow one written set of
+rules for reading and replacing files. As before, the Wasm module, npm package
+and Maven jars are attached to the GitHub Release and are not published by CI.
+
+Upgrading:
+- **The default profile is `family-1` on every host, Python included.** A
+  record that cites the unversioned raw-main schema is read as v1.0.0. One that
+  states an earlier major is still read as that major, against v0.8.0, with a
+  `V8.earlier-major` warning. Select the `python` profile to keep the 0.10.0
+  reading. Files that cite a tagged release are read as before.
+- **Under `python` and `test-narrow` a v1.0.0 citation is
+  `NOTRUN.outside-profile`**: it is not checked, and never reported as valid.
+- **The C ABI moves from 0.7 to 0.8.** The change is additive (`migrate`), but
+  development ABIs must match exactly, so the Python toolkit's engine mode
+  needs a toolkit that requires ABI 0.8.
+- **Pair Wasm interface 0.12 with the hosts of this release.** The
+  `fhgmCheckModels` result changed (Tools#326).
+- **Output files:** `migrate` refuses an output that is a descriptor path such
+  as `/dev/stdout`, and no writer accepts an output that ends in a separator.
+
+Known issues:
+- C ABI: passing a live handle of the wrong type (an options handle as an
+  engine, for example) returns `FH_E_INVALID_HANDLE`, but the check itself
+  relies on behaviour Rust does not guarantee (Tools#374). Pass each function
+  the handle type it declares.
+- Raising the YAML depth limit far above its default of 64 lets a file nested
+  thousands of levels deep overflow the stack and end the process (Tools#205).
+  The default limit is not affected.
+
 ### File safety on every host (specs/021)
 
 The engine, the JavaScript and Java hosts and the Python wrapper follow one
@@ -897,7 +932,8 @@ Changed (specs/020 T022b, T022c):
   Tools-Python's. The header-report guard samples entries by a digest of
   their identity, so added entries no longer reshuffle it.
 
-Prepared (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331 at `896341a`):
+Specification v1.0.0 while it was prepared (#331 at `896341a`; this release
+bundles the same schema bytes from the v1.0.0 tag):
 - **The prepared v1.0.0 bundle now tracks Specification `896341a`**
   (was `6c89838`; kept reachable by the Specification branch
   `prep/v1.0.0-896341a`). FHR 3.0, FHP 2.0 and FHGFF3 2.0 add a

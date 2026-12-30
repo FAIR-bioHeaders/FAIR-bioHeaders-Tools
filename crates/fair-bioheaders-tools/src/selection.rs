@@ -892,11 +892,21 @@ mod tests {
         assert_eq!(file(s.select(Some(FHT_DRAFT_RAW))), "fht-draft.json");
     }
 
-    /// specs/020 P1: the prepared v1.0.0 contracts are bundled but a profile
-    /// that does not list them answers exactly as before (V4, same message).
+    /// A bundled release that a profile does not list: `OutsideProfile` once
+    /// it is tagged, and V4 with the unchanged message while it is only
+    /// prepared (specs/020 FR-002).
     #[test]
     fn prepared_release_is_unsupported_outside_its_profile() {
-        let s = selector("python", false);
+        let with = |id: &str, prepared: bool| {
+            let mut bundle = Bundle::load();
+            bundle.prepared.clear();
+            if prepared {
+                bundle.prepared.insert("v1.0.0".into(), "0".repeat(40));
+            }
+            Selector::new(bundle, Profile::load(id).unwrap(), false)
+        };
+        let s = with("python", true);
+        let tagged = with("python", false);
         for (kind, url) in [
             ("FHR", "https://w3id.org/fair-bioheaders/fhr/v1.0.0"),
             ("FHP", "https://w3id.org/fair-bioheaders/fhp/v1.0.0"),
@@ -915,6 +925,19 @@ mod tests {
             assert_eq!(header_type, kind);
             assert!(message.ends_with(", v0.7.0, v0.8.0)"), "{message}");
             assert!(!message.contains("v1.0.0)"), "{message}");
+            let Choice::OutsideProfile {
+                header_type,
+                release,
+                message,
+            } = tagged.select(Some(url))
+            else {
+                panic!("{url}")
+            };
+            assert_eq!((header_type.as_str(), release.as_str()), (kind, "v1.0.0"));
+            assert!(
+                message.contains("is outside the python support profile"),
+                "{message}"
+            );
         }
         // A tagged release outside a profile is still reported as such.
         assert!(matches!(
@@ -923,8 +946,7 @@ mod tests {
             Choice::OutsideProfile { .. }
         ));
         assert!(matches!(
-            selector("test-narrow", false)
-                .select(Some("https://w3id.org/fair-bioheaders/fhr/v1.0.0")),
+            with("test-narrow", true).select(Some("https://w3id.org/fair-bioheaders/fhr/v1.0.0")),
             Choice::Unsupported { .. }
         ));
     }
