@@ -99,7 +99,7 @@ jobs:
       fail-fast: false
       matrix:
         # The separate engine distribution still advertises Python >=3.9.
-        # Keep that installed floor plus the retained toolkit's new 3.10 floor.
+        # Keep that installed floor plus the toolkit's 3.10 floor.
         include:
           - {name: ubuntu-24.04 py3.9, runner: ubuntu-24.04, wheel: manylinux_2_28-x86_64, python: '3.9'}
           - {name: ubuntu-24.04 py3.10, runner: ubuntu-24.04, wheel: manylinux_2_28-x86_64, python: '3.10'}

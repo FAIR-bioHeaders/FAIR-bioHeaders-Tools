@@ -41,8 +41,8 @@ Python library are in Tools-Python. The former FHR-File-Converter repository nam
 Redirects are not a guarantee against future reuse of the old name. The shared specification publishes
 contracts; type repositories develop them. Bundle reviewed, versioned schemas
 with provenance and explicit supported-version behavior. A new parser/form/export
-need does not authorize new metadata fields. Synchronize all packaged and
-compatibility schema/context copies using the current build/test tooling.
+need does not authorize new metadata fields. Update the bundled
+schema copies only with `refresh_bundle.py` (below).
 Merged is not released: main can run ahead of the latest PyPI/container
 release, so check the newest tag (`git tag --contains <commit>`) before
 describing a fix as shipped; shared conformance and CI pin released toolkit
@@ -146,6 +146,7 @@ environment variables and does no network access.
 
 ```bash
 export FH_SPEC_V060=<Specification checkout at 0ae18b00> FH_SPEC_34BBE21A=<checkout at 34bbe21a>
+export FH_SPEC_V100=<checkout at v1.0.0>
 cargo test --workspace --exclude fair-bioheaders-tools-python --locked   # receipts in target/receipts/
 maturin build --release -m crates/fair-bioheaders-tools-python/Cargo.toml -o dist
 pip install dist/*.whl && (cd /tmp && pytest <repo>/crates/fair-bioheaders-tools-python/tests)
@@ -193,8 +194,8 @@ cargo test --workspace --exclude fair-bioheaders-tools-python --locked
 
 For schema changes, inspect compatibility of valid existing instances, required
 fields, types, unknown-property policy, patterns, URI/date formats, and optional
-values. Coordinate published-schema changes upstream and synchronize every affected
-packaged schema, released snapshot and compatibility copy in this checkout. Review the
+values. Coordinate published-schema changes upstream and refresh the engine's
+bundle; Tools-Python keeps the toolkit's copies. Review the
 schema diff before intentionally updating upstream schema drift baselines; never
 refresh it simply to hide a failed check. For serialization changes, test all
 formats and HTML escaping/typed values. For sequence tools, test metadata and

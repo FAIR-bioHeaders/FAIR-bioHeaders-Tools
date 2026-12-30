@@ -21,6 +21,9 @@ The Python toolkit (`fair-bioheaders`, the `bioheaders` command) is developed in
 [FAIR-bioHeaders-Tools-Python](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python);
 open toolkit changes there.
 
+The tests read three Specification checkouts named by environment variables;
+[AGENTS.md](AGENTS.md) lists them. A missing one is a failure.
+
 Changes to metadata must coordinate `fhr.json`, the LinkML model, the engine's
 schema bundle (`crates/fair-bioheaders-tools-bundles`), serializers, examples, and documentation. Add regression tests
 for changed behavior, including minimal metadata and relevant invalid cases.

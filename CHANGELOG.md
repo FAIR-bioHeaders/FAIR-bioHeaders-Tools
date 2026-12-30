@@ -5,7 +5,8 @@
 ### The old Python toolkit is removed from this repository (#266)
 
 - The `bioheaders` package, its tests, the `fhr*` launchers, the packaging, the
-  container build and the workflows that served only them are gone. Nothing
+  container build and their workflows are gone; the advisory
+  declared-references audit now runs only in Tools-Python. Nothing
   changes for users: `fair-bioheaders`, `fhr` and the container image have been
   released from
   [FAIR-bioHeaders-Tools-Python](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python)

@@ -6,6 +6,8 @@ on:
   pull_request:
     branches: [main]
     # No paths filter: the required check reports on every pull request.
+  push:
+    branches: [main]
   merge_group:
     types: [checks_requested]
 
@@ -32,15 +34,25 @@ jobs:
         run: |
           # Kept on purpose: the assessment schemas (their raw addresses are
           # published $id targets), the Galaxy wrapper test and the sample
-          # files the engine's parity manifests name ({REPO}/tests/...).
+          # files the engine's parity manifests name ({REPO}/tests/...), in
+          # any format but code and packaging.
           files=$(git ls-files -- bioheaders tests fasta gfa fhr compat docker \
             ':(glob)*.py' pyproject.toml poetry.lock Dockerfile)
-          back=$(grep -vE '^(bioheaders/assess/data/[a-z-]+\.schema\.json|tests/galaxy_metadata_tool_test\.py|tests/(data|fixtures)/.*\.(fa|fna|fasta|gz|yaml|json|md))$' <<< "$files" || true)
+          back=$(awk '
+            /^bioheaders\/assess\/data\/(assessment-report|rubric|synonyms)\.schema\.json$/ { next }
+            $0 == "tests/galaxy_metadata_tool_test.py" { next }
+            /^tests\/(data|fixtures)\// && !/\.(py|pyi|pyc|ipynb|toml|cfg|ini|lock|sh)$/ { next }
+            NF' <<< "$files")
           if [ -n "$back" ]; then
             echo "::error::the Python toolkit lives in FAIR-bioHeaders-Tools-Python; remove:"
             echo "$back"
             exit 1
           fi
-          for name in assessment-report rubric synonyms; do
-            test -s "bioheaders/assess/data/$name.schema.json"
-          done
+      - name: The published assessment schemas are unchanged
+        # rust.yml compares assessment-report with the Specification's bytes.
+        run: |
+          test -s bioheaders/assess/data/assessment-report.schema.json
+          sha256sum --check --strict <<'SUMS'
+          f384b140a99dba2e3ecbc76a5602a0f27789a2fa19d02993f2b3164da23e0475  bioheaders/assess/data/rubric.schema.json
+          8aa4efa4f28a512a0bea6b69ceaf25d72af07c7ab28c232d854b0f6f9f893fed  bioheaders/assess/data/synonyms.schema.json
+          SUMS

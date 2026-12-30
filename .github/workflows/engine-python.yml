@@ -189,8 +189,7 @@ jobs:
     # G1 item 3 (Clarification Q1): the toolkit's installed test suite passes with
     # the default pure-Python reader and with the opt-in engine backend. The
     # toolkit is FAIR-bioHeaders-Tools-Python (its source of truth since 0.14.0,
-    # Tools#206) at TOOLKIT_COMMIT, not the pre-relocation copy in this
-    # repository, so its own REQUIRED_ABI is checked against the engine built
+    # Tools#206) at TOOLKIT_COMMIT, so its own REQUIRED_ABI is checked against the engine built
     # from this commit with no rewrite. Development ABIs match exactly (decision
     # 14), so an ABI change here follows the sequence in
     # release/ENGINE-RELEASE.md ("Changing the ABI"): the ABI-changing PR sets
