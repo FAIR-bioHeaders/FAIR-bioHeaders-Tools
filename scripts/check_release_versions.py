@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Check the retained toolkit metadata and the Rust citation (Python 3.11+)."""
+"""Check the retained toolkit metadata (Python 3.11+).
+
+CITATION.cff follows the engine: release/engine_release.py checks it.
+"""
 
 import argparse
 import ast
-import datetime
 import json
 import re
 import sys
@@ -54,39 +56,6 @@ def check(root: Path, tag: str | None = None) -> list[str]:
     )
     if plugin["version"] != version:
         problems.append("plugin version must match package")
-    # Specification #299: the Tools citation follows the Rust tag. The
-    # retained toolkit and its optional vX.Y.Z tag stay independent.
-    engine = tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["package"]
-    citation = (root / "CITATION.cff").read_text()
-
-    # CI runs before dependencies are installed. Require single-line,
-    # top-level scalars, excluding nested keys in preferred-citation.
-    def scalar(key: str) -> str | None:
-        lines = re.findall(rf"^{key}:(.*)$", citation, re.M)
-        if len(lines) != 1:
-            return None
-        # A comment starts after whitespace outside the scalar. None of
-        # these fields allows embedded quotes or a literal hash.
-        match = re.fullmatch(
-            r"""[ \t]+(['"]?)([^'"#]+?)\1(?:[ \t]+#.*)?[ \t]*""", lines[0]
-        )
-        return match[2] if match else None
-
-    for key, expected in {
-        "title": "FAIR-bioHeaders Tools",
-        "doi": "10.5281/zenodo.6762547",
-        "version": f"core-v{engine['version']}",
-    }.items():
-        if scalar(key) != expected:
-            problems.append(f"CITATION.cff {key} must be {expected}")
-    date = scalar("date-released")
-    if date is None or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
-        problems.append("CITATION.cff requires one explicit release date")
-    else:
-        try:
-            datetime.date.fromisoformat(date)
-        except ValueError:
-            problems.append("CITATION.cff release date is not a calendar date")
     readme = re.search(
         r"^\*\*([0-9]+\.[0-9]+\.[0-9]+)\*\*", (root / "README.md").read_text(), re.M
     )
@@ -119,7 +88,7 @@ def main() -> int:
     if problems:
         print("release versions: " + "; ".join(problems), file=sys.stderr)
         return 1
-    print("release versions: toolkit metadata and Rust citation checks passed")
+    print("release versions: toolkit metadata checks passed")
     return 0
 
 

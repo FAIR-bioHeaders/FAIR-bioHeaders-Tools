@@ -12,7 +12,9 @@ Commands:
       pending (TOOLKIT_ABI_TRANSITION empty in engine-python.yml), and no
       prepared (untagged) Specification release in the compiled-in bundle
       (crates/fair-bioheaders-tools-bundles/data/bundle.json "prepared",
-      specs/020). Prints "version=X.Y.Z".
+      specs/020), and a CITATION.cff that names this release: the Tools title
+      and concept DOI, version core-vX.Y.Z, and the date of the changelog entry.
+      Prints "version=X.Y.Z".
   version
       Prints the workspace version as a Python (PEP 440) version.
   check-dist DIR --version V [--recovery] [--wasm]
@@ -54,6 +56,7 @@ Exit status: 0 success, 1 a failed check, 2 usage error.
 """
 
 import argparse
+import datetime
 import hashlib
 import json
 import re
@@ -258,6 +261,56 @@ def prepared_bundle(root=ROOT):
         )
 
 
+#: What CITATION.cff says in every release (Specification#299). The version
+#: DOI is assigned by Zenodo after the release, so the concept DOI is cited.
+CITATION = {
+    "title": "FAIR-bioHeaders Tools",
+    "doi": "10.5281/zenodo.6762547",
+}
+
+
+def citation_field(text, key):
+    """The value of a top-level single-line ``key`` of CITATION.cff, without
+    quotes or a trailing comment; None if it is absent, repeated or not such a
+    value. Nested keys (preferred-citation) are not read. No YAML library: the
+    release runner has none."""
+    lines = re.findall(rf"(?m)^{re.escape(key)}:(.*)$", text)
+    if len(lines) != 1:
+        return None
+    match = re.fullmatch(r"""[ \t]+(['"]?)([^'"#]+?)\1(?:[ \t]+#.*)?[ \t]*""", lines[0])
+    return match[2] if match else None
+
+
+def citation(version, root=ROOT):
+    """Refuse a release whose CITATION.cff does not name it: Zenodo reads the
+    archived file's title and version."""
+    try:
+        text = (root / "CITATION.cff").read_text(encoding="utf-8")
+    except OSError as error:
+        raise CheckError(f"cannot read CITATION.cff: {error}") from None
+    for key, expected in (CITATION | {"version": f"core-v{version}"}).items():
+        found = citation_field(text, key)
+        if found != expected:
+            raise CheckError(f"CITATION.cff {key} must be {expected}, not {found!r}")
+    date = citation_field(text, "date-released")
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date or ""):
+            raise ValueError
+        datetime.date.fromisoformat(date)
+    except ValueError:
+        raise CheckError(
+            f"CITATION.cff date-released must be a YYYY-MM-DD date, not {date!r}"
+        ) from None
+    changelog = (root / "crates" / "CHANGELOG.md").read_text(encoding="utf-8")
+    heading = re.search(rf"(?m)^## {re.escape(version)}(?:[ \t].*)?$", changelog)
+    dated = re.search(r"\d{4}-\d{2}-\d{2}", heading[0]) if heading else None
+    if dated and dated[0] != date:
+        raise CheckError(
+            f"CITATION.cff date-released {date} differs from the crates/CHANGELOG.md "
+            f"heading's {dated[0]}"
+        )
+
+
 def preflight(tag, root=ROOT):
     match = TAG_RE.match(tag)
     if not match:
@@ -279,7 +332,9 @@ def preflight(tag, root=ROOT):
             raise CheckError(
                 f"{where} version {found!r} does not match workspace version {version}"
             )
-    return version, changelog_entry(version, root)
+    entry = changelog_entry(version, root)
+    citation(version, root)
+    return version, entry
 
 
 def wasm_versions(root=ROOT):

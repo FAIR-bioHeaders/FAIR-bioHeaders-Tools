@@ -111,8 +111,9 @@ repository-code: https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools
 url: https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools
 repository-artifact: https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools
 abstract: >-
-  FAIR-bioHeaders Tools provides a shared Rust engine for reading and
-  validating embedded metadata and verifying file integrity. Native and
+  FAIR-bioHeaders Tools provides a shared Rust engine for reading, validating,
+  combining, converting, stripping and migrating embedded metadata and for
+  verifying file integrity. Native and
   WebAssembly interfaces expose these operations to language bindings.
 keywords:
 - FAIR
@@ -163,5 +164,5 @@ preferred-citation:
   start: bbae122
   year: 2024
 
-version: core-v0.10.0
-date-released: 2026-12-20
+version: core-v0.11.0
+date-released: 2026-12-30

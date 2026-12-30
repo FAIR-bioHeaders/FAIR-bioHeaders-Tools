@@ -53,9 +53,10 @@ macOS arm64 (11.0+), macOS x86_64 (10.12+), Windows x86_64; all
 
    In the same release PR, set the root [CITATION.cff](../CITATION.cff)
    version to the full `core-vX.Y.Z` tag and `date-released` to the intended
-   public release date (UTC). Recheck the date before tagging. Run
-   `python3 scripts/check_release_versions.py` with Python 3.11+ from the
-   repository root. Its optional `--tag` is for the historical Python package.
+   public release date (UTC), which is also the date of the `crates/CHANGELOG.md`
+   heading. Recheck both before tagging: `preflight` refuses a tag whose
+   citation names another version or date, and the release tests fail a pull
+   request that raises the version without the citation.
    Keep the title `FAIR-bioHeaders Tools`, the [Tools concept DOI](https://doi.org/10.5281/zenodo.6762547)
    and historical identifiers. Confirm authors, ORCIDs and licence against
    the release inputs. Leave the version DOI out until Zenodo assigns it.
