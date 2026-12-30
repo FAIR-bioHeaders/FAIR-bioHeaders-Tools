@@ -322,9 +322,8 @@ engine kept: a value reported as `number-not-representable` reads as its
 nearest float, and `1e-400` as `0.0`.
 `report_json` keeps the engine's text unchanged (`1e-400` written out in
 full); write it, not `json.dumps(report)`, for a report file (the CLI's
-`--report FILE`), through `AtomicOutput`. A negative zero is `0.0` in both:
-the engine's document gives it so, although the migrated output keeps
-`-0.0`.
+`--report FILE`), through `AtomicOutput`. A negative zero in `changes` or
+in a suggestion is `-0.0` in both, as in the migrated output.
 
 **Errors** (the C ABI's choices, T054a item 29):
 
