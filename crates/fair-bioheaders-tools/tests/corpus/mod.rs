@@ -46,17 +46,14 @@ pub const C_SOURCE: Pin = Pin {
     count: 319,
 };
 
-/// The prepared v1.0.0 suite (specs/020 P1): FAIR-bioHeaders-Specification#331
-/// at its revised head, FHR 3.0, FHP 2.0 and FHGFF3 2.0 with rule V8, kept
-/// reachable by the Specification branch `prep/v1.0.0-896341a`. Moves to the
-/// v1.0.0 tag when it exists (release/ENGINE-RELEASE.md, Prepared
-/// Specification releases).
+/// The v1.0.0 suite (specs/020) at the Specification tag's commit: FHR 3.0,
+/// FHP 2.0 and FHGFF3 2.0 with rule V8.
 pub const C_V100: Pin = Pin {
     label: "C-V100",
     env: "FH_SPEC_V100",
-    commit: "896341a27a15ec6f7714dbf497a3f9a3ef945afb",
+    commit: "fde0e6d01aa6ff564f33e1c07f84d587a2950af9",
     manifest: "conformance/manifest.json",
-    sha256: "40473f9bc844bd74f5f344514006c01b5751f67361c271152c33c83c8ce8e970",
+    sha256: "d20a5ddbb17f9cf7e62a8c3b501d258b49d19ebb80a7e3c8e648d75c23568a62",
     count: 478,
 };
 

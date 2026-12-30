@@ -4,7 +4,7 @@
 
 //! specs/020 P4 (T025, T026): `taxon.uri` forms, ORCID/ROR by `nameType`
 //! and the FHGFF3 `##species` cross-check under the default `family-1`
-//! profile, over the pinned prepared v1.0.0 suite (C-V100).
+//! profile, over the pinned v1.0.0 suite (C-V100).
 //!
 //! The forms and the identifier rules come from the bundled v1.0.0 JSON
 //! Schemas; each rejecting vector yields its errors at the instance's JSON

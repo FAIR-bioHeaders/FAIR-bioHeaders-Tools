@@ -546,8 +546,8 @@ fn unloaded_or_unselected_records_warn() {
     );
     assert_eq!(report.outcome.as_str(), "unsupported");
     assert_eq!(codes(&report), [WARNING]);
-    // `python` does not list the prepared v1.0.0: a v1.0.0 citation is an
-    // unsupported version there (V4) and keeps the warning.
+    // `python` does not list v1.0.0: a v1.0.0 citation is outside that
+    // profile and keeps the warning.
     let python = EngineBuilder::new().profile("python").build().unwrap();
     let report = validate(&python, Container::Fasta, &fasta(FHR_V1, "'3.0'"));
     assert!(report.selection.is_none());
@@ -555,7 +555,7 @@ fn unloaded_or_unselected_records_warn() {
         report
             .diagnostics
             .iter()
-            .any(|d| d.code == "V4.unsupported-version")
+            .any(|d| d.code == "NOTRUN.outside-profile")
     );
     assert_eq!(codes(&report), [WARNING]);
     // Outside the profile: `test-narrow` stops at v0.6.0, so a v0.8.0

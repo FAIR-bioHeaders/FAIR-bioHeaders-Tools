@@ -61,6 +61,7 @@ def data(tmp_path, spec_repo):
     bundle = {
         "bundleVersion": 1,
         "currentRelease": "v0.1.0",
+        "specCommit": git(spec_repo, "rev-parse", "v0.1.0"),
         "current": {"FHR": "fhr-2.0.json"},
         "releases": {"v0.1.0": {"FHR": "fhr-2.0.json"}},
         "drafts": {},
@@ -102,6 +103,9 @@ def test_prepared_release_from_a_commit(spec_repo, data):
     commit = prepare(spec_repo, data)
     bundle = load(data)
     assert bundle["prepared"] == {"v1.0.0": {"commit": commit}}
+    # A prepared release is not the bundle's current one yet.
+    assert bundle["currentRelease"] == "v0.1.0"
+    assert bundle["specCommit"] == git(spec_repo, "rev-parse", "v0.1.0")
     assert bundle["releases"]["v1.0.0"] == {"FHR": "fhr-3.0.json"}
     entry = bundle["files"]["fhr-3.0.json"]
     assert (entry["label"], entry["revision"], entry["commit"]) == (
@@ -135,6 +139,22 @@ def test_tag_refresh_with_identical_bytes_relabels_them(spec_repo, data):
         tagged,
     )
     assert not [n for n, e in bundle["files"].items() if e["label"] == "prepared"]
+    assert (bundle["currentRelease"], bundle["specCommit"], bundle["current"]) == (
+        "v1.0.0",
+        tagged,
+        {"FHR": "fhr-3.0.json"},
+    )
+
+
+def test_an_older_tagged_release_leaves_the_current_one(spec_repo, data):
+    releases = {"v0.0.9": {"FHR": "1.0"}, "v0.1.0": {"FHR": "2.0"}}
+    older = commit_spec(spec_repo, '{"v": 1}', releases, None)
+    git(spec_repo, "tag", "v0.0.9")
+    rb.spec(spec_repo, "v0.0.9", data=data, upstream=lambda tag: older)
+    bundle = load(data)
+    assert bundle["releases"]["v0.0.9"] == {"FHR": "fhr-1.0.json"}
+    assert bundle["currentRelease"] == "v0.1.0"
+    assert bundle["specCommit"] == git(spec_repo, "rev-parse", "v0.1.0")
 
 
 def test_tag_refresh_with_changed_bytes_replaces_the_prepared_file(spec_repo, data):

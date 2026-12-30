@@ -161,7 +161,7 @@ fn current_34bbe21a_suite() {
     assert!(run.superseded.is_empty());
 }
 
-/// A vector of the prepared v1.0.0 suite the engine is known to get wrong
+/// A vector of the v1.0.0 suite the engine is known to get wrong
 /// until a later PR of specs/020 lands.
 struct Gap {
     id: &'static str,
@@ -179,11 +179,11 @@ struct Gap {
 /// version): every in-scope C-V100 vector passes.
 const V100_GAPS: &[Gap] = &[];
 
-/// specs/020: the prepared v1.0.0 suite at the pinned #331 head, read by
+/// specs/020: the v1.0.0 suite at the Specification tag, read by
 /// the default `family-1` profile (raw-main reads as v1.0.0, V8 reads
 /// earlier majors). Every run vector passes or is a listed gap.
 #[test]
-fn prepared_v100_suite() {
+fn v100_suite() {
     let pin = &C_V100;
     let Some(root) = corpus::locate(pin) else {
         return;

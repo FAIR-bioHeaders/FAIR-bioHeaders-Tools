@@ -212,3 +212,33 @@ fn released_profiles_keep_their_bytes() {
         .collect();
     assert_eq!(listed, bundled);
 }
+
+/// Every report's `spec_commit` is the commit of the newest tagged release in
+/// the bundle, never a prepared or an earlier one.
+#[test]
+fn provenance_names_the_newest_tagged_release() {
+    let manifest = manifest();
+    let key = |tag: &str| -> Vec<u32> {
+        tag[1..]
+            .split('.')
+            .map(|part| part.parse().unwrap())
+            .collect()
+    };
+    let newest = manifest["releases"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|tag| manifest["prepared"].get(tag.as_str()).is_none())
+        .max_by_key(|tag| key(tag))
+        .unwrap();
+    assert_eq!(manifest["currentRelease"], newest.as_str());
+    assert_eq!(manifest["current"], manifest["releases"][newest]);
+    let commit = manifest["specCommit"].as_str().unwrap();
+    let engine = fair_bioheaders_tools::Engine::new().unwrap();
+    assert_eq!(engine.provenance().spec_commit, commit);
+    for entry in manifest["files"].as_object().unwrap().values() {
+        if entry["revision"] == newest.as_str() {
+            assert_eq!(entry["commit"], commit);
+        }
+    }
+}

@@ -4,7 +4,7 @@
 
 //! specs/020 P6 (T029): the canonical checksum pattern, the FHR `schema`
 //! pattern and the R15 minor gate of the v1.0.0 contracts, under the
-//! default `family-1` profile, over the pinned prepared v1.0.0 suite
+//! default `family-1` profile, over the pinned v1.0.0 suite
 //! (C-V100) and synthetic records.
 //!
 //! - R4: FHR 3.0, FHP 2.0 and FHGFF3 2.0 state the canonical checksum class
