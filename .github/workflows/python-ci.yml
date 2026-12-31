@@ -34,14 +34,14 @@ jobs:
         run: |
           # Kept on purpose: the assessment schemas (their raw addresses are
           # published $id targets), the Galaxy wrapper test and the sample
-          # files the engine's parity manifests name ({REPO}/tests/...), in
-          # any format but code and packaging.
-          files=$(git ls-files -- bioheaders tests fasta gfa fhr compat docker \
+          # files the engine's parity manifests name ({REPO}/tests/...),
+          # examples and documents, in any format but code and packaging.
+          files=$(git ls-files -- bioheaders tests examples docs fasta gfa fhr compat docker \
             ':(glob)*.py' pyproject.toml poetry.lock Dockerfile)
           back=$(awk '
             /^bioheaders\/assess\/data\/(assessment-report|rubric|synonyms)\.schema\.json$/ { next }
             $0 == "tests/galaxy_metadata_tool_test.py" { next }
-            /^tests\/(data|fixtures)\// && !/\.(py|pyi|pyc|ipynb|toml|cfg|ini|lock|sh)$/ { next }
+            /^(tests\/(data|fixtures)|examples|docs)\// && !/\.(py|pyi|pyc|ipynb|toml|cfg|ini|lock|sh)$/ { next }
             NF' <<< "$files")
           if [ -n "$back" ]; then
             echo "::error::the Python toolkit lives in FAIR-bioHeaders-Tools-Python; remove:"

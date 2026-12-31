@@ -8,3 +8,7 @@ fixtures and the script that writes them, is in
 The `*.microdata.fhgff3.*` records are copied from
 [FHGFF3](https://github.com/FAIR-bioHeaders/FHGFF3) at commit
 `1bfccedbe444e5a9d9c39ae3e7d1b35e43df77e0`.
+
+`examples/r4-current/fhgff3/` holds the same samples with checksums in the form rule R4
+requires. The list pairing the two is `examples/r4-current/crosswalk.json` in
+Tools-Python.

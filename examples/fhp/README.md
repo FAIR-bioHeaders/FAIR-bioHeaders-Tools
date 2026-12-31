@@ -8,3 +8,7 @@ HTML files and the script that writes them, is in
 The records are copied from
 [FHP-Specification](https://github.com/FAIR-bioHeaders/FHP-Specification) at
 commit `9931a30cd6cb77619cd8d53b91ab41b5aae95eca`.
+
+`examples/r4-current/fhp/` holds the same samples with checksums in the form rule R4
+requires. The list pairing the two is `examples/r4-current/crosswalk.json` in
+Tools-Python.

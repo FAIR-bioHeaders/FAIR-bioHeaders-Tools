@@ -526,7 +526,6 @@
     }
   ],
   "sourceCount": 93,
-  "exampleTriples": 7,
   "historicalParents": "Exact owning V7 parent files remain historical; explicit old draft opt-in is required when testing those contexts.",
   "commit": "623c79fe58edeb238a20fb6de518c62dd69b92bc",
   "github_release": "https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/releases/tag/v0.7.0",

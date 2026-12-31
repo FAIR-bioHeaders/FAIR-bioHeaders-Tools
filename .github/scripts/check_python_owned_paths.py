@@ -120,7 +120,7 @@ def report(errors, warnings, deletions):
     for path in deletions:
         print(
             f"::warning file={escape_property(path)}::{escape(path)}: deleted; "
-            "allowed only as the gated Tools#206 D6 step 5 cleanup"
+            "not blocked"
         )
     lines = ["## Python toolkit paths (Tools-Python owns these)", ""]
     if not (errors or warnings or deletions):

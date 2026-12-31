@@ -79,7 +79,7 @@ jobs:
 
   test:
     name: test (${{ matrix.os }})
-    # Also for the few files under docs/ and specs/ that engine tests read.
+    # Also for the few files under specs/ that engine tests read.
     needs: [changes, changes-engine]
     if: needs.changes.outputs.changed == 'true' || needs.changes-engine.outputs.changed == 'true'
     runs-on: ${{ matrix.os }}
