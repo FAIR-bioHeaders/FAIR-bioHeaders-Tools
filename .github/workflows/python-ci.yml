@@ -31,24 +31,9 @@ jobs:
         with:
           persist-credentials: false
       - name: The retired Python toolkit is absent
-        run: |
-          # Kept on purpose: the assessment schemas (their raw addresses are
-          # published $id targets), the Galaxy wrapper test and the sample
-          # files the engine's parity manifests name ({REPO}/tests/...),
-          # examples and documents, in any format but code and packaging.
-          files=$(git -c core.quotePath=false ls-files -- bioheaders tests examples docs fasta gfa fhr compat docker \
-            ':(glob)*.py' pyproject.toml poetry.lock Dockerfile)
-          back=$(awk '
-            /^bioheaders\/assess\/data\/(assessment-report|rubric|synonyms)\.schema\.json$/ { next }
-            $0 == "tests/galaxy_metadata_tool_test.py" { next }
-            /^(tests\/(data|fixtures)|examples|docs)\// &&
-              !/(\/Dockerfile[^\/]*|\/requirements[^\/]*\.txt|\.(py|pyi|pyc|ipynb|toml|cfg|ini|lock|sh))$/ { next }
-            NF' <<< "$files")
-          if [ -n "$back" ]; then
-            echo "::error::the Python toolkit lives in FAIR-bioHeaders-Tools-Python; remove:"
-            echo "$back"
-            exit 1
-          fi
+        run: bash .github/scripts/check_retired_toolkit_paths.sh
+      - name: Retired-toolkit path guard regression
+        run: bash .github/scripts/test_retired_toolkit_paths.sh
       - name: The published assessment schemas are unchanged
         # rust.yml compares assessment-report with the Specification's bytes.
         run: |
