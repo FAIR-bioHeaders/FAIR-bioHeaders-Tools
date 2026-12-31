@@ -5,7 +5,7 @@
 
 # Lints the Galaxy wrappers in galaxy/tools/ and runs their tests against the
 # PUBLISHED fair-bioheaders toolkit at @TOOL_VERSION@ — the artifact an actual
-# install resolves to — not this checkout's transitional Python copy (AGENTS.md:
+# install resolves to (AGENTS.md:
 # shared conformance and CI pin released toolkit bytes, never main). The
 # wrappers' @TOOL_VERSION@ must equal that published, hash-verified version;
 # the suite then fails closed if the installed CLI is not exactly that version

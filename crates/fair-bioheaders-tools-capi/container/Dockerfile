@@ -5,7 +5,7 @@
 # Alpine runtime-container CANDIDATE for the shared Rust core
 # (FAIR-bioHeaders-Tools #210 container slice; maintainer direction
 # 2026-12-01). Lives in the Rust-owned crate that produces the artifact;
-# the Python-owned root `Dockerfile` and `docker/` are untouched.
+# the toolkit's image is built in FAIR-bioHeaders-Tools-Python.
 #
 # This candidate deliberately ships the C ABI STATIC LIBRARY and header.
 # The default musl build drops cdylib with static CRT linkage. That is not

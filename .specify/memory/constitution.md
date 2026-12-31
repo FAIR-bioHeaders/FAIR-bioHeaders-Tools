@@ -8,9 +8,9 @@
 
 ### I. The specification is the contract
 
-The converter implements FAIR-bioHeaders-Specification; it does not define it. The bundled
-`bioheaders/fhr_schema.json` and the `fhr/fhr_schema.json` and root
-`fhr_schema.json` copies stay byte-identical with the specification's `fhr.json`. Behaviour the specification does not define is
+The engine implements FAIR-bioHeaders-Specification; it does not define it. The schemas in
+`crates/fair-bioheaders-tools-bundles/data/` stay byte-identical with the
+specification's released files. Behaviour the specification does not define is
 proposed there first, not invented here.
 
 ### II. Exact bytes and one reading
@@ -36,23 +36,19 @@ escaped. Machine-readable microdata values take precedence over display text.
 
 ### V. Compatible, small, tested
 
-Keep runtime dependencies small. Keyword constructor fields, the `bioheaders`
-command, the eight `fhr-*` CLI entry points, and the deprecated `fhr` import name
-are public API; breaking changes need a migration note and a
+Keep runtime dependencies small. The Rust, C, Python and WebAssembly interfaces
+described in STABILITY.md are public API (the `bioheaders` command and the `fhr`
+names are kept by Tools-Python); breaking changes need a migration note and a
 version bump. Every behaviour change ships with regression tests.
 
 ## Verification gates
 
-Every plan names the checks it must pass, on Python 3.10 and 3.13:
+Every plan names the checks it must pass (AGENTS.md lists the corpora they need):
 
 ```bash
-poetry install
-poetry run pytest
-poetry run ruff check .
-poetry run isort . --check-only
-poetry run black . --check
-poetry build
-python -m build compat/fhr
+cargo fmt --all --check
+cargo clippy --workspace --exclude fair-bioheaders-tools-python --all-targets --locked -- -D warnings
+cargo test --workspace --exclude fair-bioheaders-tools-python --locked
 ```
 
 Sequence-tool changes also test metadata and sequence tampering, CRLF, ordinary
@@ -71,4 +67,4 @@ This constitution guides Spec Kit specify/plan/tasks gates. Amendments follow th
 normal review process with a changelog note. On conflict, the specification and
 maintainer decisions win.
 
-**Version**: 0.1.0 (draft) | **Ratified**: pending maintainer approval | **Last Amended**: 2026-10-08
+**Version**: 0.1.0 (draft) | **Ratified**: pending maintainer approval | **Last Amended**: 2026-12-30

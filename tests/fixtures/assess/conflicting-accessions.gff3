@@ -1,5 +1,0 @@
-##gff-version 3
-#!genome-build-accession NCBI_Assembly:GCF_000002985.6
-#!genome-build-accession NCBI_Assembly:GCA_000002985.3
-##sequence-region ctg1 1 20
-ctg1	synthetic	gene	1	20	.	+	.	ID=gene1

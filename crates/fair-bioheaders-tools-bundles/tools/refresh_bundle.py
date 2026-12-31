@@ -4,8 +4,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """Regenerate data/bundle.json and data/schemas/.
 
-Two sources:
-
 ``--spec CHECKOUT --release vX.Y.Z`` (specs/020) adds a release row, or
 refreshes a prepared one, from a FAIR-bioHeaders-Specification checkout. With
 the release tag present (and naming the same commit in the canonical
@@ -21,9 +19,8 @@ newest tagged release the bundle's ``currentRelease``, ``current`` and
 the ``contracts`` table (file -> header type and contract version) and writes
 nothing unless every check passes.
 
-``--toolkit`` (the original source) copies the in-repository toolkit 0.13.1
-bundle (bioheaders/schemas/bundled.json, pins.json). It refuses to run once the
-bundle holds a release the toolkit does not, because it would drop it.
+Releases up to v0.8.0 were first copied from the Python toolkit that lived in
+this repository; that source is gone (Tools#266).
 
 A maintenance helper, not an acceptance check: the Rust tests
 (crates/fair-bioheaders-tools/tests/bundle_integrity.rs) verify every file
@@ -36,107 +33,11 @@ import argparse
 import hashlib
 import json
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-TOOLKIT = ROOT / "bioheaders"
 DATA = ROOT / "crates" / "fair-bioheaders-tools-bundles" / "data"
-
-
-def toolkit():
-    existing = json.loads((DATA / "bundle.json").read_text())
-    if "prepared" in existing or "contracts" in existing:
-        # Written only by --spec: the toolkit copy would drop those releases.
-        raise SystemExit(
-            "the bundle holds releases added with --spec, which the toolkit bundle "
-            "lacks; refresh with --spec instead"
-        )
-    bundled = json.loads((TOOLKIT / "schemas" / "bundled.json").read_text())
-    pins = json.loads((TOOLKIT / "pins.json").read_text())
-    by_local = {}
-    for row in pins["references"]:
-        by_local.setdefault(row.get("local"), row)
-
-    schema_dir = TOOLKIT / "schemas"
-    by_digest = {
-        hashlib.sha256(f.read_bytes()).hexdigest(): f.name
-        for f in sorted(schema_dir.glob("*.json"))
-    }
-
-    def name(path):
-        # Current copies (bioheaders/fhr_schema.json, ...) are byte-identical to
-        # a versioned file under schemas/; name them by that file.
-        source = TOOLKIT / path
-        return by_digest[hashlib.sha256(source.read_bytes()).hexdigest()]
-
-    extra = sorted(set(existing["releases"]) - set(bundled["releases"]))
-    if extra:
-        raise SystemExit(
-            f"the bundle holds {', '.join(extra)}, which the toolkit bundle lacks; "
-            "refresh those with --spec instead"
-        )
-    used = set()
-    current = {kind: name(path) for kind, path in bundled["current"]["files"].items()}
-    releases = {
-        tag: {kind: name(p) for kind, p in row.items()}
-        for tag, row in bundled["releases"].items()
-    }
-    used.update(current.values())
-    for row in releases.values():
-        used.update(row.values())
-    drafts = {}
-    for kind, entry in bundled.get("drafts", {}).items():
-        if "file" not in entry:
-            continue  # FHGM model drafts: model layer, outside the Phase 1 engine.
-        drafts[kind] = {
-            k: v
-            for k, v in entry.items()
-            if k
-            in (
-                "status",
-                "schemaVersion",
-                "citation",
-                "revision",
-                "sha256",
-                "retrieved",
-            )
-        }
-        drafts[kind]["file"] = name(entry["file"])
-        used.add(drafts[kind]["file"])
-    files = {}
-    (DATA / "schemas").mkdir(parents=True, exist_ok=True)
-    for file_name in sorted(used):
-        source = TOOLKIT / "schemas" / file_name
-        raw = source.read_bytes()
-        shutil.copyfile(source, DATA / "schemas" / file_name)
-        pin = by_local.get(f"bioheaders/schemas/{file_name}") or {}
-        files[file_name] = {
-            "sha256": hashlib.sha256(raw).hexdigest(),
-            "bytes": len(raw),
-            "repository": pin.get("repository"),
-            "revision": pin.get("revision"),
-            "commit": pin.get("commit"),
-            "path": pin.get("path"),
-            "label": pin.get("label"),
-        }
-    publication = bundled.get("publication", {})
-    bundle = {
-        "bundleVersion": 1,
-        "note": "Digest-pinned schema bytes and the V1-V7 selection table, copied from the "
-        "FAIR-bioHeaders toolkit 0.13.1 bundle (bioheaders/schemas/bundled.json, pins.json). "
-        "Regenerate with tools/refresh_bundle.py; never edit schema bytes by hand.",
-        "currentRelease": bundled["current"]["release"],
-        "specCommit": publication.get(bundled["current"]["release"], {}).get("commit"),
-        "current": current,
-        "releases": releases,
-        "drafts": drafts,
-        "files": files,
-    }
-    (DATA / "bundle.json").write_text(json.dumps(bundle, indent=2) + "\n")
-
-
 #: The canonical Specification repository: a release tag must exist there.
 CANONICAL = "https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification.git"
 SPEC_REPOSITORY = "FAIR-bioHeaders/FAIR-bioHeaders-Specification"
@@ -386,23 +287,17 @@ def spec(checkout, release, data=DATA, upstream=upstream_tag_commit):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument(
-        "--spec", metavar="CHECKOUT", help="a FAIR-bioHeaders-Specification checkout"
-    )
-    source.add_argument(
-        "--toolkit", action="store_true", help="the in-repository toolkit bundle"
+    parser.add_argument(
+        "--spec",
+        metavar="CHECKOUT",
+        required=True,
+        help="a FAIR-bioHeaders-Specification checkout",
     )
     parser.add_argument(
-        "--release", help="with --spec: the release to add or refresh (vX.Y.Z)"
+        "--release", required=True, help="the release to add or refresh (vX.Y.Z)"
     )
     args = parser.parse_args()
-    if args.spec:
-        if not args.release:
-            parser.error("--spec needs --release")
-        spec(args.spec, args.release)
-    else:
-        toolkit()
+    spec(args.spec, args.release)
 
 
 if __name__ == "__main__":

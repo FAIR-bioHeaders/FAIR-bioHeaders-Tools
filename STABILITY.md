@@ -35,7 +35,7 @@ other consumers are not covered.
 
 Other things in or near these repositories:
 
-- The `fhr` distribution on PyPI (`compat/fhr`) contains no code and pins the same
+- The `fhr` distribution on PyPI (`compat/fhr` in Tools-Python) contains no code and pins the same
   `fair-bioheaders` version. It is covered only as that pin.
 - The Galaxy wrappers and the Docker images call the `bioheaders` command. They are not
   covered: what the command does is covered (section 4), how they package it is not.

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### The old Python toolkit is removed from this repository (#266)
+
+- The `bioheaders` package, its tests, the `fhr*` launchers, the packaging, the
+  container build and their workflows are gone; the advisory
+  declared-references audit now runs only in Tools-Python. Nothing
+  changes for users: `fair-bioheaders`, `fhr` and the container image have been
+  released from
+  [FAIR-bioHeaders-Tools-Python](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python)
+  since 0.14.0, where the code and its history live.
+- Installing the toolkit from this repository with
+  `pip install git+https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools` no
+  longer works; use PyPI, or the Tools-Python repository.
+- The three assessment schemas keep their addresses under
+  `bioheaders/assess/data/`.
+
 ### Galaxy metadata wrapper migrated to the published `--json` interface (2026-12-16, #197)
 
 - `galaxy/tools/fair_bioheaders/fair_bioheaders_metadata.xml` now carries the

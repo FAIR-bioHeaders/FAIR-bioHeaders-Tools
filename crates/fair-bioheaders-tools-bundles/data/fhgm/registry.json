@@ -1,5 +1,5 @@
 {
-  "note": "The FHGM model-contract rows of bioheaders/schemas/bundled.json (modelContracts.FHGM, the published native contract 0.1, and drafts.FHGM, the historical owning V7 snapshot), copied verbatim; the engine reads the bytes beside this file by each row's file name. Kept apart from bundle.json: FHGM is a native model carried by FHGFF3, not a header schema, and selecting it never changes header selection. tests/fhgm_registry.rs checks these rows against the in-repository bundled.json and every digest against the bytes.",
+  "note": "The FHGM model-contract rows of the Python toolkit's bioheaders/schemas/bundled.json, now in FAIR-bioHeaders-Tools-Python (modelContracts.FHGM, the published native contract 0.1, and drafts.FHGM, the historical owning V7 snapshot), copied verbatim; the engine reads the bytes beside this file by each row's file name. Kept apart from bundle.json: FHGM is a native model carried by FHGFF3, not a header schema, and selecting it never changes header selection. tests/fhgm_registry.rs checks every digest against the bytes.",
   "modelContracts": {
     "FHGM": {
       "status": "released",

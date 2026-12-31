@@ -4,9 +4,9 @@ Tools #210 container slice (maintainer direction 2026-12-01): the minimal
 **Alpine-based shared Rust runtime base** that the language wrapper images
 derive from by **digest pin**. This is a REVIEWABLE CANDIDATE produced by
 source PR only: no image is pushed, published, released or deployed here,
-and nothing in this directory changes the Python-owned root `Dockerfile`
-or `docker/` (migration protections preserved; this file lives inside the
-Rust-owned `fair-bioheaders-tools-capi` crate whose artifact it packages).
+and the toolkit's own image is built in FAIR-bioHeaders-Tools-Python. This
+file lives inside the `fair-bioheaders-tools-capi` crate whose artifact it
+packages.
 
 ## What the current core actually offers (and what this image therefore is)
 

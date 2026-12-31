@@ -2,6 +2,5 @@
 tests/fixtures/assess/** -text
 # FHP conformance fixtures are byte-exact copies of FAIR-bioHeaders-Specification conformance/.
 tests/fixtures/fhp/** -text
-# FHGFF3 conformance fixtures and examples carry checksums over their exact bytes.
-tests/fixtures/fhgff3/** -text
+# FHGFF3 examples carry checksums over their exact bytes.
 examples/fhgff3/** -text

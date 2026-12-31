@@ -1,5 +1,0 @@
-# The image is built from two inputs only (see Dockerfile): the hash-locked
-# runtime requirements and the fair-bioheaders wheel in dist/.
-*
-!docker/requirements.txt
-!dist/*.whl
