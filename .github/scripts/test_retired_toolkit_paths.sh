@@ -4,6 +4,7 @@ set -euo pipefail
 guard="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/check_retired_toolkit_paths.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 cd "$tmp"
 git init -q
 valid=(
