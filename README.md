@@ -117,6 +117,7 @@ Releases from the separate Tools-Python repository have their
 
 | GitHub release | Zenodo version DOI |
 | --- | --- |
+| [core-v0.11.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.11.0) | [10.5281/zenodo.25812495](https://doi.org/10.5281/zenodo.25812495) |
 | [core-v0.10.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.10.0) | [10.5281/zenodo.25440759](https://doi.org/10.5281/zenodo.25440759) |
 | [core-v0.9.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.9.0) | [10.5281/zenodo.25218383](https://doi.org/10.5281/zenodo.25218383) |
 | [core-v0.8.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.8.0) | [10.5281/zenodo.25133668](https://doi.org/10.5281/zenodo.25133668) |

@@ -10,29 +10,9 @@
       "sha256": "ecda779b4c4470e2c6cc9b2cf038a9a2664cd12cd0dcbcd073b45297faad95cb"
     },
     {
-      "path": "examples/fht/annotation-derived.fht.html",
-      "local": "tests/fixtures/fht-publication/examples/fht/annotation-derived.fht.html",
-      "sha256": "243f47902517a43acf371e5a914591e53f7a30395cb0c8b2892d29455b601934"
-    },
-    {
-      "path": "examples/fht/annotation-derived.fht.json",
-      "local": "tests/fixtures/fht-publication/examples/fht/annotation-derived.fht.json",
-      "sha256": "3b56adbb92c4cb9e807066ee9cea21002efe828d1c68fa71370267284446ea10"
-    },
-    {
       "path": "examples/fht/de-novo.fht.fasta",
       "local": "tests/fixtures/fht-publication/examples/fht/de-novo.fht.fasta",
       "sha256": "2a33c37cc23cd8456259364bf0f245980ff0d9fa7728461a414a75c3f1ac934b"
-    },
-    {
-      "path": "examples/fht/de-novo.fht.html",
-      "local": "tests/fixtures/fht-publication/examples/fht/de-novo.fht.html",
-      "sha256": "640f50f7726ab1a7b9928bea4cc84c3954dd43419a28186fb3b63ae54c0c6c2f"
-    },
-    {
-      "path": "examples/fht/de-novo.fht.json",
-      "local": "tests/fixtures/fht-publication/examples/fht/de-novo.fht.json",
-      "sha256": "fc848e5f6decfca0ad7a6e636d3baecafaf9d44adf79986e3fa57d8e0b4c4d06"
     },
     {
       "path": "examples/fht/genome-guided.fht.fasta",
@@ -40,29 +20,9 @@
       "sha256": "12e0fa611846a7865987c54709d6542f012fc5b7e4e4cc0bfea04d2ece2424b1"
     },
     {
-      "path": "examples/fht/genome-guided.fht.html",
-      "local": "tests/fixtures/fht-publication/examples/fht/genome-guided.fht.html",
-      "sha256": "51b416cd13075a80e6464b132259ae07ee7932aa21807fcf41ce67d2901b2d9a"
-    },
-    {
-      "path": "examples/fht/genome-guided.fht.json",
-      "local": "tests/fixtures/fht-publication/examples/fht/genome-guided.fht.json",
-      "sha256": "5ce2b35608bc1f79d11ac1c0eb6410d73fb2026cc01e0c457aacd4be81cff106"
-    },
-    {
       "path": "examples/fht/minimal-annotation-derived.fht.fasta",
       "local": "tests/fixtures/fht-publication/examples/fht/minimal-annotation-derived.fht.fasta",
       "sha256": "e96f146d09c6f977a844ef7cc93c34fc1ff52d90179bf0fdfd2f053f7731ec52"
-    },
-    {
-      "path": "examples/fht/minimal-annotation-derived.fht.html",
-      "local": "tests/fixtures/fht-publication/examples/fht/minimal-annotation-derived.fht.html",
-      "sha256": "d4808a01cbaa30b7847f7f61038ae9bad33faa833b17465778ea368e6139afa8"
-    },
-    {
-      "path": "examples/fht/minimal-annotation-derived.fht.json",
-      "local": "tests/fixtures/fht-publication/examples/fht/minimal-annotation-derived.fht.json",
-      "sha256": "18a901724b3cd704c5e8452c3fb0c4a875446826c9e1872373343b997fb129c4"
     },
     {
       "path": "examples/fht/minimal-de-novo.fht.fasta",
@@ -70,44 +30,14 @@
       "sha256": "8f4859bd46bfc4cdd7e619393bd449fed0f62a3aa6ca3811c81b026a0266ed1c"
     },
     {
-      "path": "examples/fht/minimal-de-novo.fht.html",
-      "local": "tests/fixtures/fht-publication/examples/fht/minimal-de-novo.fht.html",
-      "sha256": "127fbd4b03eaafbd66c981083aa24d6db90318a3aa2433e0824b09c2ebced9c4"
-    },
-    {
-      "path": "examples/fht/minimal-de-novo.fht.json",
-      "local": "tests/fixtures/fht-publication/examples/fht/minimal-de-novo.fht.json",
-      "sha256": "b820921f9e61c96ecfc6306472861851cac8cfba984ada6ed32624ef534e0ff0"
-    },
-    {
       "path": "examples/fht/minimal-genome-guided.fht.fasta",
       "local": "tests/fixtures/fht-publication/examples/fht/minimal-genome-guided.fht.fasta",
       "sha256": "f2644cc5f37e2af9428b5e6d9abfb36fd1fc8299854a08d3af311a42bbb86cf3"
     },
     {
-      "path": "examples/fht/minimal-genome-guided.fht.html",
-      "local": "tests/fixtures/fht-publication/examples/fht/minimal-genome-guided.fht.html",
-      "sha256": "1ee5f2909b8061bf57a6fd71706a888a7ded3eb86a1fcf0defbcd9635c0f7684"
-    },
-    {
-      "path": "examples/fht/minimal-genome-guided.fht.json",
-      "local": "tests/fixtures/fht-publication/examples/fht/minimal-genome-guided.fht.json",
-      "sha256": "9f015c4f2c66dba28a409c80d7d709b6e9811351d02a130e44951f55976ba3de"
-    },
-    {
       "path": "examples/fht/mixed-molecules.fht.fasta",
       "local": "tests/fixtures/fht-publication/examples/fht/mixed-molecules.fht.fasta",
       "sha256": "f7dad6271922f84c87ec6b3c7edb21f305626fbe6833c2d80cda62a79cba5699"
-    },
-    {
-      "path": "examples/fht/mixed-molecules.fht.html",
-      "local": "tests/fixtures/fht-publication/examples/fht/mixed-molecules.fht.html",
-      "sha256": "acb6641a1b62ddd2518d8c5261a32c07c065cf136616f1f4d08406e3921d6913"
-    },
-    {
-      "path": "examples/fht/mixed-molecules.fht.json",
-      "local": "tests/fixtures/fht-publication/examples/fht/mixed-molecules.fht.json",
-      "sha256": "09e7ef4f57fa6ed40306689f810a335022a13280c28755b144a524d20b8c02e4"
     },
     {
       "path": "conformance/fht-v0.7.0/invalid/fht-v070-fasta-assembly-type-mixed.fht.fasta",
@@ -405,11 +335,6 @@
       "sha256": "416154663099a673a38b552762c476402068891624f65ebe6ad28bae32e4bb2c"
     },
     {
-      "path": "conformance/fht-v0.7.0/manifest.json",
-      "local": "tests/fixtures/fht-publication/conformance/fht-v0.7.0/manifest.json",
-      "sha256": "238682707a799c274b24388159d392e74c42d16ef96593b49bb483db3f642e3a"
-    },
-    {
       "path": "conformance/fht-v0.7.0/valid/fht-v070-fasta-bgzf.fht.fasta.gz",
       "local": "tests/fixtures/fht-publication/conformance/fht-v0.7.0/valid/fht-v070-fasta-bgzf.fht.fasta.gz",
       "sha256": "aac621b56e06aff8ba00c6ad9ebd2d3ca634b9e57431f7a70c7b534b81eb2051"
@@ -601,7 +526,6 @@
     }
   ],
   "sourceCount": 93,
-  "exampleTriples": 7,
   "historicalParents": "Exact owning V7 parent files remain historical; explicit old draft opt-in is required when testing those contexts.",
   "commit": "623c79fe58edeb238a20fb6de518c62dd69b92bc",
   "github_release": "https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/releases/tag/v0.7.0",

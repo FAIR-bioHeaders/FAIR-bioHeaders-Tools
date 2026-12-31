@@ -14,6 +14,10 @@
 - Installing the toolkit from this repository with
   `pip install git+https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools` no
   longer works; use PyPI, or the Tools-Python repository.
+- The toolkit's documents, the examples only it used and the Claude Code plugin
+  are in Tools-Python too. The plugin's install command does not change:
+  `/plugin marketplace add FAIR-bioHeaders/FAIR-bioHeaders-Tools` now installs
+  it from there, and an installed plugin updates as before.
 - The three assessment schemas keep their addresses under
   `bioheaders/assess/data/`.
 
@@ -450,7 +454,7 @@ bundled schemas are those of FAIR-bioHeaders-Specification v0.6.0, as in
   FHGFF3 disclosures distinguish the merged canonical-documentation PR #16
   from the outstanding binding adoption and release.
 
-- Extend [capability-matrix](docs/CAPABILITY-MATRIX.md) checks with an independent published-grid digest,
+- Extend [capability-matrix](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python/blob/main/docs/CAPABILITY-MATRIX.md) checks with an independent published-grid digest,
   citation and ledger tests, repeatable rendering, additional deliberate failure
   controls, and CI proof that checks leave generated files unchanged (Refs #211).
   Preserve the existing operation-specific diagnostic probes and native

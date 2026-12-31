@@ -114,13 +114,13 @@ def report(errors, warnings, deletions):
         why = (
             "owned by Tools-Python; allowed here by the python-path-exception label"
             if kind == "owned"
-            else "a Python workflow that runs here only until the Tools#206 cleanup"
+            else "matches a transition rule"
         )
         print(f"::warning file={escape_property(path)}::{escape(path)}: {why}")
     for path in deletions:
         print(
             f"::warning file={escape_property(path)}::{escape(path)}: deleted; "
-            "allowed only as the gated Tools#206 D6 step 5 cleanup"
+            "not blocked"
         )
     lines = ["## Python toolkit paths (Tools-Python owns these)", ""]
     if not (errors or warnings or deletions):
@@ -128,7 +128,7 @@ def report(errors, warnings, deletions):
     for title, items in (
         ("Errors: change these in FAIR-bioHeaders-Tools-Python", errors),
         ("Warnings", [path for path, _ in warnings]),
-        ("Deletions (not blocked; only as the Tools#206 cleanup)", deletions),
+        ("Deletions (not blocked)", deletions),
     ):
         if items:
             lines += [f"### {title}", ""] + [f"- {code(p)}" for p in items] + [""]
@@ -137,8 +137,7 @@ def report(errors, warnings, deletions):
             f"Open the change against {TOOLS_PYTHON} instead, with "
             "`Refs FAIR-bioHeaders/FAIR-bioHeaders-Tools#N` for the Tools issue. "
             "A maintainer can apply the `python-path-exception` label when a change "
-            "here is intended (for example a security fix needed before the "
-            "Tools#206 cleanup); it must then also be carried to Tools-Python.",
+            "here is intended; it must then also be carried to Tools-Python.",
         ]
     text = "\n".join(lines) + "\n"
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -154,27 +153,26 @@ def self_test(rules):
         # (status, path, allow, expected bucket)
         ("A", "bioheaders/npp_report.py", False, "error"),
         ("M", "bioheaders/cli.py", False, "error"),
-        ("A", "tests/npp_html_test.py", False, "error"),
-        ("A", "tests/data/npp/context.yaml", False, "error"),
+        ("A", "tests/npp_html_test.py", False, None),
+        ("A", "tests/data/npp/context.yaml", False, None),
         ("M", "pyproject.toml", False, "error"),
         ("M", "poetry.lock", False, "error"),
-        ("A", "scripts/check_jats_1_4.py", False, "error"),
-        ("M", "docs/NPP-PROTOTYPE.md", False, "error"),
+        ("A", "scripts/check_jats_1_4.py", False, None),
+        ("M", "docs/NPP-PROTOTYPE.md", False, None),
         ("M", "specs/005-metadata-json-options/spec.md", False, "error"),
         ("M", "plugins/fair-bioheaders/.claude-plugin/plugin.json", False, "error"),
         ("M", "bioheaders/cli.py", True, "warning"),
-        ("M", ".github/workflows/pytest.yaml", False, "warning"),
+        ("M", ".github/workflows/pytest.yaml", False, "error"),
         ("M", ".github/workflows/pytest.yaml", True, "warning"),
         ("D", "bioheaders/cli.py", False, "deletion"),
         ("M", ".github/workflows/release.yml", False, None),
         ("D", ".github/workflows/release.yml", False, None),
-        ("M", ".github/workflows/container.yml", False, "warning"),
+        ("M", ".github/workflows/container.yml", False, "error"),
         ("D", ".github/workflows/dockerfile.yml", False, "deletion"),
         ("M", "bioheaders/assess/data/rubric.schema.json", False, None),
         ("M", "bioheaders/assess/data/rubric.json", False, "error"),
         ("M", "docs/TERMS.md", False, None),
         ("M", "tests/galaxy_metadata_tool_test.py", False, None),
-        ("M", "scripts/audit_declared_references.py", False, None),
         ("M", "galaxy/tools/fair_bioheaders/macros.xml", False, None),
         ("A", "crates/fair-bioheaders-tools/src/lib.rs", False, None),
         ("A", "crates/fair-bioheaders-tools-python/pyproject.toml", False, None),

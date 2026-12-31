@@ -1,10 +1,9 @@
 name: Python toolkit paths
 
 # The Python toolkit moved to FAIR-bioHeaders-Tools-Python (0.14.0, Tools#206).
-# Its files stay here only until the gated D6 step 5 cleanup, so a PR that adds
-# or changes them here would diverge from the source of truth. This check fails
-# such a PR and points to Tools-Python; deletions are not blocked but warn (they
-# are the gated cleanup). A maintainer can apply the "python-path-exception"
+# Its files left this repository in Tools#266. This check fails a PR that adds
+# or changes one of its paths here and points to Tools-Python; deletions are not
+# blocked but warn. A maintainer can apply the "python-path-exception"
 # label for an intended change, which must then also be carried to Tools-Python.
 # Rules: .github/python-owned-paths.txt. Rules and checker are read from the PR
 # base, but a PR can still edit this workflow file itself, so changes to these

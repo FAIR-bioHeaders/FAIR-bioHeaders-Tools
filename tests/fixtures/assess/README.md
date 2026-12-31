@@ -1,6 +1,7 @@
 # Assessment test fixtures
 
-Small fixtures for the `bioheaders assess` tests (`tests/assess_*_test.py`).
+Small fixtures the engine's tests read. They were written for the `bioheaders assess`
+tests, which are in FAIR-bioHeaders-Tools-Python with the full set.
 
 Files named after a provider (for example `ncbi-refseq_gff3_...`) are copied
 unchanged from the FHR-Specification shared fixtures in `assessment/headers/`,
