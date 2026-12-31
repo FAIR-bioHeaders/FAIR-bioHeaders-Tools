@@ -16,7 +16,7 @@ Use the repository-specific entry points below. For a handoff, provide the cross
 
 ## Repository entry points
 
-Inventory Rust capabilities from [the capability matrix](../../../../docs/CAPABILITY-MATRIX.md) and pin the core revision, contract bundle, and ABI/artifact where applicable. For core source examples use `cargo test --workspace --exclude fair-bioheaders-tools-python --locked` with the same corpus pins as [the Rust workflow](../../../../.github/workflows/rust.yml). For installed engine examples follow [the installed suite](../../../../release/installed-suite.sh) and its artifact-specific setup. Route new Python toolkit behaviour to Tools-Python.
+Inventory Rust capabilities from [the capability matrix](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python/blob/main/docs/CAPABILITY-MATRIX.md) and pin the core revision, contract bundle, and ABI/artifact where applicable. For core source examples use `cargo test --workspace --exclude fair-bioheaders-tools-python --locked` with the same corpus pins as [the Rust workflow](../../../../.github/workflows/rust.yml). For installed engine examples follow [the installed suite](../../../../release/installed-suite.sh) and its artifact-specific setup. Route new Python toolkit behaviour to Tools-Python.
 
 ## Attribution
 

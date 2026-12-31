@@ -8,7 +8,11 @@
   "plugins": [
     {
       "name": "fair-bioheaders",
-      "source": "./plugins/fair-bioheaders",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python.git",
+        "path": "plugins/fair-bioheaders"
+      },
       "description": "Add, verify, convert and strip FAIR-bioHeaders provenance headers in FASTA, GFA and GFF3 files"
     }
   ]

@@ -107,6 +107,9 @@ identifiers:
 - type: doi
   value: 10.5281/zenodo.25440759
   description: Zenodo version DOI for core-v0.10.0
+- type: doi
+  value: 10.5281/zenodo.25812495
+  description: Zenodo version DOI for core-v0.11.0
 repository-code: https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools
 url: https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools
 repository-artifact: https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools

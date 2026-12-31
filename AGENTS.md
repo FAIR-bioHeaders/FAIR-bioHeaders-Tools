@@ -128,7 +128,7 @@ it as current authority.
 
 The engine and its bindings are described under "Rust core" below.
 
-`plugins/fair-bioheaders` is the Claude Code plugin (one skill) and `.claude-plugin/marketplace.json` its marketplace; neither is packaged. The plugin's `plugin.json` `version` follows the package version in Tools-Python, where it is maintained; keep the skill's commands and schema table in step with the CLI and bundled schemas.
+`.claude-plugin/marketplace.json` keeps this repository's published install address for the Claude Code plugin and points at the plugin in Tools-Python (`plugins/fair-bioheaders`), where it is maintained.
 
 `galaxy/tools/fair_bioheaders` holds the Galaxy wrappers (not packaged), laid out for galaxyproject/tools-iuc. Their `@TOOL_VERSION@` in `macros.xml` follows the released toolkit version (`galaxy-tools.yml` checks this); keep the wrappers' options in step with the CLI.
 
@@ -179,8 +179,8 @@ For assistants and people adding FAIR-bioHeaders headers to data in another proj
 - FASTA header values with `>` or `@` are written as `\x3E` and `\x40` (rule R11);
   `combine` does this, and every YAML reader returns the characters.
 - The rules are in FAIR-bioHeaders-Specification (`docs/FORMAT.md`,
-  `docs/TOOL_COMPATIBILITY.md`); the Claude Code plugin in `plugins/fair-bioheaders`
-  packages these steps as a skill.
+  `docs/TOOL_COMPATIBILITY.md`); the Claude Code plugin in Tools-Python
+  (`plugins/fair-bioheaders`) packages these steps as a skill.
 
 ## Verification
 
