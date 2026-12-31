@@ -18,7 +18,7 @@ back=$(
           dockerfile*|*.dockerfile|requirements*|pipfile*|environment*.yaml|environment*.yml|compose*.yaml|compose*.yml|docker-compose*.yaml|docker-compose*.yml)
             ;;
           *)
-            case "$name" in
+            case "${name,,}" in
               *.fasta|*.fasta.gz|*.gfa|*.json|*.jsonld|*.yaml|*.html|*.md|*.gff3|*.fa|*.fna)
                 continue ;;
             esac ;;
