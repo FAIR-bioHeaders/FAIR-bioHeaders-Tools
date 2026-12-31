@@ -49,8 +49,12 @@ done
 bash "$guard"
 # Missing repository must not be confused with a successful empty index.
 mkdir -- "$tmp/not-a-repo"
-if (cd "$tmp/not-a-repo" && GIT_CEILING_DIRECTORIES="$tmp" bash "$guard") >/dev/null 2>&1; then
+if output=$(cd "$tmp/not-a-repo" && GIT_CEILING_DIRECTORIES="$tmp" bash "$guard" 2>&1); then
   echo 'Unexpected successful guard outside a Git repository' >&2
+  exit 1
+fi
+if ! grep -Fq 'fatal: not a git repository' <<< "$output"; then
+  printf 'Unexpected failure outside a Git repository:\n%s\n' "$output" >&2
   exit 1
 fi
 printf 'Passed %d retained-path and %d single-path rejection controls plus Git failure\n' "${#valid[@]}" "${#invalid[@]}"
